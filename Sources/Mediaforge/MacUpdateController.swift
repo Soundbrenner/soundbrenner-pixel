@@ -1,6 +1,7 @@
 #if os(macOS) && canImport(Sparkle)
 import AppKit
 import Sparkle
+import SoundbrennerAppUI
 
 @MainActor final class MacUpdateController {
     let updater: SPUUpdater
@@ -16,64 +17,48 @@ import Sparkle
             UserDefaults.standard.removeObject(forKey: key)
         }
         do {
+            updater.automaticallyChecksForUpdates = true
+            updater.automaticallyDownloadsUpdates = false
             try updater.start()
+            updater.checkForUpdatesInBackground()
         } catch {
             NSLog("Couldn’t start the updater: %@", error.localizedDescription)
         }
     }
 
     func checkForUpdates(_ sender: Any?) {
-        updater.checkForUpdates()
+        if updater.canCheckForUpdates { updater.checkForUpdates() }
     }
 }
 
 @MainActor private final class MacUpdateUserDriver: SPUStandardUserDriver {
-    private var usesInstallAndCancel = false
+    private weak var notesDelegate: SPUStandardUserDriverDelegate?
 
     override init(hostBundle: Bundle, delegate: SPUStandardUserDriverDelegate?) {
         super.init(hostBundle: hostBundle, delegate: delegate)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateWindowBecameKey(_:)),
-                                               name: NSWindow.didBecomeKeyNotification, object: nil)
+        notesDelegate = delegate
     }
 
     override func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState,
                                   reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        // Once Sparkle has staged an automatic installation, dismissing
-        // installs on quit. Keep its explicit labels in that state.
-        usesInstallAndCancel = state.stage != .installing && !item.isInformationOnlyUpdate
-        super.showUpdateFound(with: item, state: state) { choice in
-            reply(choice == .skip ? .dismiss : choice)
+        guard state.stage != .installing, !item.isInformationOnlyUpdate else {
+            super.showUpdateFound(with: item, state: state, reply: reply)
+            return
         }
-        for window in NSApp.windows { configureUpdateWindow(window) }
-    }
 
-    @objc private func updateWindowBecameKey(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { configureUpdateWindow(window) }
-    }
-
-    private func configureUpdateWindow(_ window: NSWindow) {
-        // Sparkle does not expose a skip-button preference. Its standard alert
-        // uses this window identifier and action in the bundled nib.
-        guard window.identifier?.rawValue == "SUUpdateAlert", let content = window.contentView else { return }
-        configureUpdateButtons(in: content)
-    }
-
-    private func configureUpdateButtons(in view: NSView) {
-        if let button = view as? NSButton {
-            switch button.action {
-            case NSSelectorFromString("skipThisVersion:"):
-                button.isHidden = true
-                button.isEnabled = false
-            case NSSelectorFromString("remindMeLater:") where usesInstallAndCancel:
-                button.title = "Cancel"
-                button.isHidden = false
-            case NSSelectorFromString("installUpdate:") where usesInstallAndCancel:
-                button.title = "Install"
-            default:
-                break
-            }
-        }
-        for child in view.subviews { configureUpdateButtons(in: child) }
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            ?? ProcessInfo.processInfo.processName
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let notes = notesDelegate?.standardUserDriverWillShowReleaseNotesText?(
+            NSAttributedString(string: ""), forUpdate: item,
+            withBundleDisplayVersion: version, bundleVersion: build
+        )?.string
+        var instructions = "Install \(appName) \(item.displayVersionString) to continue."
+        if let notes, !notes.isEmpty { instructions += "\n\n" + notes }
+        let confirmed = MacRequiredUpdate.present(appName: appName, version: item.displayVersionString,
+                                                  instructions: instructions)
+        reply(confirmed ? .install : .dismiss)
     }
 }
 #endif
