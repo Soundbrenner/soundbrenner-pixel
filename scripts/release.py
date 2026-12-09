@@ -97,8 +97,15 @@ def notarize(path, app, workspace):
                 'ArchiveVersion': 2, 'CreationDate': datetime.now(timezone.utc).replace(tzinfo=None),
                 'Name': APP_NAME, 'SchemeName': APP_NAME, 'ApplicationProperties': properties,
             }))
+            options = plistlib.loads((RESOURCES / 'ExportOptions-DeveloperID.plist').read_bytes())
+            profile_path = archived_app / 'Contents/embedded.provisionprofile'
+            if profile_path.exists():
+                options['signingStyle'] = 'automatic'
+                options.pop('signingCertificate', None)
+            export_options = archive / 'ExportOptions.plist'
+            export_options.write_bytes(plistlib.dumps(options))
             run('xcodebuild', '-exportArchive', '-archivePath', archive, '-exportPath', export,
-                '-exportOptionsPlist', RESOURCES / 'ExportOptions-DeveloperID.plist', '-allowProvisioningUpdates')
+                '-exportOptionsPlist', export_options, '-allowProvisioningUpdates')
             (archive / '.submitted').touch()
 
         log = archive / 'notarization-export.log'
