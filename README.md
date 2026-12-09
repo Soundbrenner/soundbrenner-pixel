@@ -57,7 +57,7 @@ The Xcode build is recommended because it uses the app's sandbox entitlements an
 
 ## First-time setup
 
-Choose **Sign in with Soundbrenner** from the toolbar account menu to use company-funded OpenAI generation once the team service is configured. Use the approved account from The Metronome app. The first sign-in automatically provisions a dedicated OpenAI project and server-held service account key with a $10 USD monthly project limit. Later sessions reuse the project. Gemini still uses your own Gemini key.
+Log in with your approved Soundbrenner account to open Mediaforge. The account row at the bottom of the sidebar shows who is logged in. Add your OpenAI or Gemini key in settings to generate images.
 
 ### Using your own provider keys
 
@@ -72,7 +72,7 @@ Both API keys are stored in macOS Keychain. They are not written to the reposito
 
 ### Team service setup
 
-The [team service](team-service/wrangler.jsonc) uses Showtime's approved-account service binding. Before enabling team billing, provision the `OPENAI_ADMIN_KEY` and `ACCOUNT_STORAGE_KEY` Worker secrets. The OpenAI credential needs project, service-account key, and project spend-limit permissions. The storage key is a Base64-encoded random 32-byte AES key and must persist across deployments. Keep both away from desktop clients and source control. The team service checks Soundbrenner access on paid requests and sends only the Mediaforge session token to the app.
+The [team service](team-service/wrangler.jsonc) verifies approved accounts through Showtime's authentication service binding and issues a Mediaforge session. Set the `ACCOUNT_STORAGE_KEY` Worker secret to a Base64-encoded random 32-byte AES key and retain it across deployments. Team OpenAI billing is optional. When configured with `OPENAI_ADMIN_KEY`, the service verifies access and provisions a spending-limited project on the first paid request. Keep both credentials out of desktop clients and source control.
 
 OpenAI enforces the $10 project limit based on reported API spend. Charges already in flight can arrive after the limit is reached. Personal API keys use the provider account that owns the key.
 

@@ -1,20 +1,22 @@
 export const monthlyLimit = 1000;
-const sessionLifetime = 30 * 24 * 60 * 60 * 1000;
+// Keep the existing Int64 wire shape for Mac clients that cache session status.
+const noSessionExpiry = Number.MAX_SAFE_INTEGER;
 const spendLimit = { threshold_amount: monthlyLimit, currency: 'USD', interval: 'month' };
 const upstreamOrigin = 'https://api.openai.com';
 const authOrigin = 'https://showtime.soundbrenner.com';
 const encoder = new TextEncoder();
 
 export class ServiceError extends Error {
-    constructor(status, message) {
+    constructor(status, message, code) {
         super(message);
         this.status = status;
+        this.code = code;
     }
 }
 
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 export const errorResponse = error => error instanceof ServiceError
-    ? json({ error: { message: error.message } }, error.status)
+    ? json({ error: { message: error.message, code: error.code } }, error.status)
     : json({ error: { message: 'Mediaforge team service is temporarily unavailable.' } }, 503);
 
 export async function hash(value) {
@@ -56,35 +58,20 @@ function authRequest(env, path, options) {
 }
 
 export async function verifyIdentity(env, token) {
-    const response = await authRequest(env, '/api/me', { headers: { Authorization: 'Bearer ' + token } });
+    const response = await authRequest(env, '/api/me', { headers: { Authorization: 'Bearer ' + token, 'X-Showtime-Persist-Session': '1' } });
     if ([401, 403].includes(response.status)) {
-        throw new ServiceError(401, 'Your Soundbrenner session has expired. Sign in again.');
+        throw new ServiceError(401, 'Sign in to Mediaforge to continue.', 'invalid_session');
     }
     if (!response.ok) throw new ServiceError(503, 'Soundbrenner sign-in is temporarily unavailable.');
-    const { id, name } = await response.json();
+    const { id, name, email, avatarURL } = await response.json();
     if (typeof id !== 'string' || id.length === 0 || id.length > 128 || typeof name !== 'string') {
         throw new ServiceError(503, 'Soundbrenner returned an invalid account.');
     }
-    return { id, name };
-}
-
-export async function login(env, email, password) {
-    const response = await authRequest(env, '/api/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-    });
-    if (response.status === 429) throw new ServiceError(429, 'Too many sign-in attempts. Try again shortly.');
-    if (response.status === 403) throw new ServiceError(403, 'Use an approved Soundbrenner account with a verified email.');
-    if (response.status === 401) throw new ServiceError(401, 'Check your Soundbrenner email and password.');
-    if (!response.ok) throw new ServiceError(503, 'Soundbrenner sign-in is temporarily unavailable.');
-    const result = await response.json();
-    if (typeof result.token !== 'string' || !result.token) {
-        throw new ServiceError(503, 'Soundbrenner returned an invalid session.');
-    }
-    const identity = await verifyIdentity(env, result.token);
-    if (identity.id !== result.member?.id) throw new ServiceError(503, 'Soundbrenner account verification failed.');
-    return { identity, identityToken: result.token };
+    return {
+        id, name,
+        email: typeof email === "string" && email.trim() ? email.trim() : null,
+        avatarURL: typeof avatarURL === "string" && avatarURL.startsWith("https://") ? avatarURL : null,
+    };
 }
 
 async function admin(env, transport, path, body) {
@@ -193,17 +180,16 @@ export class Account {
     }
 
     async createSession(identity, identityToken) {
-        // Provisioning returns only after OpenAI has confirmed the spending limit.
-        await this.provision(identity.name);
         const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
         const tokenHash = await hash(secret);
-        const expiresAt = Date.now() + sessionLifetime;
+        const expiresAt = noSessionExpiry;
         await this.storage.put('session:' + tokenHash, {
             identity,
-            identityToken: await seal(this.env, this.id + ':session:' + tokenHash, identityToken),
+            issuedAt: Date.now(),
+            identityToken: identityToken === null ? null : await seal(this.env, this.id + ':session:' + tokenHash, identityToken),
             expiresAt,
         });
-        return { token: `mf.${this.id}.${secret}`, member: identity, expiresAt, monthlyLimitCents: monthlyLimit };
+        return { token: `mf.${this.id}.${secret}`, ...this.sessionStatus(identity, expiresAt) };
     }
 
     async session(secret) {
@@ -212,16 +198,54 @@ export class Account {
         const session = await this.storage.get(key);
         if (!session || session.expiresAt <= Date.now()) {
             if (session) await this.storage.delete(key);
-            throw new ServiceError(401, 'Sign in to Mediaforge again.');
+            throw new ServiceError(401, 'Sign in to Mediaforge to continue.', 'invalid_session');
         }
-        const upstreamToken = await unseal(this.env, this.id + ':session:' + tokenHash, session.identityToken);
-        const identity = await verifyIdentity(this.env, upstreamToken);
+        const cutoffs = await this.env.BACKSTAGE_ACCESS.offboardingCutoffs([session.identity.id]);
+        if (cutoffs[session.identity.id] !== undefined && (session.issuedAt ?? 0) <= cutoffs[session.identity.id]) {
+            throw new ServiceError(401, 'Your Soundbrenner employee access was revoked.', 'employee_inactive');
+        }
+        let identity;
+        if (session.identityToken === null) {
+            const response = await this.env.GOOGLE_SIGN_IN.mediaforgeIdentity(session.identity.id, session.identity.email);
+            if ([401, 403].includes(response.status)) throw new ServiceError(401, 'Your Soundbrenner access is no longer active.');
+            if (!response.ok) throw new ServiceError(503, 'Soundbrenner sign-in is temporarily unavailable.');
+            identity = await response.json();
+        } else {
+            const upstreamToken = await unseal(this.env, this.id + ':session:' + tokenHash, session.identityToken);
+            identity = await verifyIdentity(this.env, upstreamToken);
+        }
         if (identity.id !== session.identity.id) throw new ServiceError(401, 'Soundbrenner account verification failed.');
-        return { member: identity, expiresAt: session.expiresAt, monthlyLimitCents: monthlyLimit };
+        if (session.expiresAt !== noSessionExpiry) {
+            await this.storage.transaction(async storage => {
+                const current = await storage.get(key);
+                if (!current) throw new ServiceError(401, 'Sign in to Mediaforge to continue.', 'invalid_session');
+                await storage.put(key, { ...current, expiresAt: noSessionExpiry });
+            });
+        }
+        return this.sessionStatus(identity, noSessionExpiry);
+    }
+
+    sessionStatus(member, expiresAt) {
+        return {
+            member,
+            expiresAt,
+            monthlyLimitCents: monthlyLimit,
+            teamBillingAvailable: Boolean(this.env.OPENAI_ADMIN_KEY),
+        };
     }
 
     async logout(secret) {
-        await this.storage.delete('session:' + await hash(secret));
+        const key = 'session:' + await hash(secret);
+        const session = await this.storage.get(key);
+        await this.storage.delete(key);
+        if (session?.identityToken) {
+            const upstreamToken = await unseal(this.env, this.id + ':' + key, session.identityToken);
+            const response = await authRequest(this.env, '/api/logout', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + upstreamToken },
+            });
+            if (!response.ok && response.status !== 401) throw new ServiceError(503, 'Could not revoke the Soundbrenner session.');
+        }
     }
 
     async providerKey(name) {

@@ -169,6 +169,10 @@ def build_app(app, sparkle, version, build):
     for helper in ('Autoupdate', 'Updater.app', 'XPCServices/Installer.xpc', 'XPCServices/Downloader.xpc'):
         sign(bundle / helper, '--preserve-metadata=entitlements')
     sign(framework)
+    profile = Path(os.environ.get(
+        'MEDIAFORGE_DEVELOPER_ID_PROFILE', '/Applications/Mediaforge.app/Contents/embedded.provisionprofile',
+    ))
+    shutil.copy2(profile, app / 'Contents/embedded.provisionprofile')
     entitlements = plistlib.loads((ROOT / 'Mediaforge.entitlements').read_bytes())
     entitlements['com.apple.security.temporary-exception.mach-lookup.global-name'] = [
         f'{BUNDLE_ID}-spks', f'{BUNDLE_ID}-spki',

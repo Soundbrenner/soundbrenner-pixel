@@ -7,17 +7,22 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A000000000000000000000A3 /* Colors.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000A2 /* Colors.xcassets */; };
 		A00000000000000000000011 /* MediaforgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000001 /* MediaforgeApp.swift */; };
+		09173BA91B8944FB8D94A6A6 /* MacUpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FB2AA66664A469EB56876C5 /* MacUpdateController.swift */; };
 		A00000000000000000000012 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000002 /* ContentView.swift */; };
 		A00000000000000000000013 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000003 /* Models.swift */; };
 		A00000000000000000000014 /* Services.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000004 /* Services.swift */; };
 		A00000000000000000000015 /* Mediaforge.icon in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000005 /* Mediaforge.icon */; };
 		A00000000000000000000016 /* UpdateHighlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000007 /* UpdateHighlights.swift */; };
 		A00000000000000000000017 /* TeamAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000008 /* TeamAccess.swift */; };
+		B4CE4BBA06E7494F9C100001 /* SoundbrennerAppUI in Frameworks */ = {isa = PBXBuildFile; productRef = B4CE4BBA06E7494F9C100002 /* SoundbrennerAppUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A000000000000000000000A2 /* Colors.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Resources/Colors.xcassets; sourceTree = SOURCE_ROOT; };
 		A00000000000000000000001 /* MediaforgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaforgeApp.swift; sourceTree = "<group>"; };
+		2FB2AA66664A469EB56876C5 /* MacUpdateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUpdateController.swift; sourceTree = "<group>"; };
 		A00000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		A00000000000000000000003 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		A00000000000000000000004 /* Services.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services.swift; sourceTree = "<group>"; };
@@ -33,6 +38,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B4CE4BBA06E7494F9C100001 /* SoundbrennerAppUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -44,6 +50,7 @@
 			children = (
 				A00000000000000000000041 /* Sources/Mediaforge */,
 				A00000000000000000000005 /* Mediaforge.icon */,
+				A000000000000000000000A2 /* Colors.xcassets */,
 				A00000000000000000000006 /* Mediaforge.entitlements */,
 				A00000000000000000000042 /* Products */,
 			);
@@ -53,6 +60,7 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000001 /* MediaforgeApp.swift */,
+				2FB2AA66664A469EB56876C5 /* MacUpdateController.swift */,
 				A00000000000000000000002 /* ContentView.swift */,
 				A00000000000000000000003 /* Models.swift */,
 				A00000000000000000000008 /* TeamAccess.swift */,
@@ -86,6 +94,7 @@
 			dependencies = (
 			);
 			name = "Mediaforge";
+			packageProductDependencies = (B4CE4BBA06E7494F9C100002 /* SoundbrennerAppUI */,);
 			productName = "Mediaforge";
 			productReference = A00000000000000000000020 /* Mediaforge.app */;
 			productType = "com.apple.product-type.application";
@@ -115,6 +124,7 @@
 			);
 			mainGroup = A00000000000000000000040;
 			productRefGroup = A00000000000000000000042 /* Products */;
+			packageReferences = (B4CE4BBA06E7494F9C100003 /* XCLocalSwiftPackageReference "Vendor/SoundbrennerAppUI" */,);
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -129,6 +139,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A00000000000000000000015 /* Mediaforge.icon in Resources */,
+				A000000000000000000000A3 /* Colors.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -140,6 +151,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A00000000000000000000011 /* MediaforgeApp.swift in Sources */,
+				09173BA91B8944FB8D94A6A6 /* MacUpdateController.swift in Sources */,
 				A00000000000000000000012 /* ContentView.swift in Sources */,
 				A00000000000000000000013 /* Models.swift in Sources */,
 				A00000000000000000000017 /* TeamAccess.swift in Sources */,
@@ -260,6 +272,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Mediaforge;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Mediaforge.entitlements;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
@@ -290,6 +303,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Mediaforge;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Mediaforge.entitlements;
 				CODE_SIGNING_ALLOWED = YES;
 				CODE_SIGNING_REQUIRED = YES;
@@ -339,6 +353,21 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B4CE4BBA06E7494F9C100003 /* XCLocalSwiftPackageReference "Vendor/SoundbrennerAppUI" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/SoundbrennerAppUI;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B4CE4BBA06E7494F9C100002 /* SoundbrennerAppUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4CE4BBA06E7494F9C100003 /* XCLocalSwiftPackageReference "Vendor/SoundbrennerAppUI" */;
+			productName = SoundbrennerAppUI;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A00000000000000000000070 /* Project object */;
 }

@@ -12,5 +12,13 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>webcredentials:accounts.soundbrenner.com</string>
+	</array>
+	<key>com.apple.application-identifier</key>
+	<string>7L872R293R.com.soundbrenner.mediagenerator</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>7L872R293R</string>
 </dict>
 </plist>

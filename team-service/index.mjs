@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { Account, ServiceError, errorResponse, hash, json, login } from './accounts.mjs';
+import { Account, ServiceError, errorResponse, hash, json } from './accounts.mjs';
 
 const imageModels = [
     'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2',
@@ -129,6 +129,7 @@ export class MediaforgeAccount extends DurableObject {
 
     async #callProvider(request, secret) {
         const session = await this.account.session(secret);
+        if (!this.env.OPENAI_ADMIN_KEY) throw new ServiceError(503, 'Mediaforge team billing is not configured.');
         const path = new URL(request.url).pathname;
         if (request.method === 'GET' && path === '/v1/models') {
             return json({ data: imageModels.map(id => ({ id })) });
@@ -159,30 +160,41 @@ function bearer(request) {
     return { id: token[1], secret: token[2] };
 }
 
+async function googleSignInError(response) {
+    const result = await response.json();
+    return errorResponse(new ServiceError(response.status, result.error));
+}
+
 export default {
     async fetch(request, env) {
         try {
             const { pathname } = new URL(request.url);
             if (request.method === 'GET' && pathname === '/health') return json({ status: 'ok' });
-            if (request.method === 'POST' && pathname === '/account/login') {
+            const isGoogleStart = pathname === '/account/google/start';
+            const isGoogleFinish = pathname === '/account/google/finish';
+            if (request.method === 'POST' && isGoogleStart) {
                 const ip = request.headers.get('CF-Connecting-IP') ?? 'local';
                 if (!(await env.LOGIN_LIMITER.limit({ key: 'ip:' + await hash(ip) })).success) {
                     throw new ServiceError(429, 'Too many sign-in attempts. Try again shortly.');
                 }
-                const { email, password } = await readJSON(await boundedBody(request, 4_096));
-                if (typeof email !== 'string' || !email.trim() || email.length > 254 ||
-                    typeof password !== 'string' || !password || password.length > 1024) {
-                    throw new ServiceError(400, 'Enter your Soundbrenner account email and password.');
-                }
-                const normalizedEmail = email.trim().toLowerCase();
-                if (!(await env.LOGIN_LIMITER.limit({ key: 'account:' + await hash(normalizedEmail) })).success) {
-                    throw new ServiceError(429, 'Too many sign-in attempts. Try again shortly.');
-                }
-                if (!env.OPENAI_ADMIN_KEY || !env.ACCOUNT_STORAGE_KEY) {
-                    throw new ServiceError(503, 'Mediaforge team billing is not configured.');
-                }
-                const { identity, identityToken } = await login(env, normalizedEmail, password);
-                return await env.ACCOUNTS.getByName(identity.id).signIn(identity, identityToken);
+            }
+            if (request.method === 'POST' && isGoogleStart) {
+                if (!env.ACCOUNT_STORAGE_KEY) throw new ServiceError(503, 'Mediaforge login is temporarily unavailable.');
+                const response = await env.GOOGLE_SIGN_IN.start('mediaforge');
+                return response.ok ? response : googleSignInError(response);
+            }
+            if (request.method === 'POST' && isGoogleFinish) {
+                if (!env.ACCOUNT_STORAGE_KEY) throw new ServiceError(503, 'Mediaforge login is temporarily unavailable.');
+                const { proof } = await readJSON(await boundedBody(request, 1024));
+                const response = await env.GOOGLE_SIGN_IN.finish('mediaforge', proof);
+                if (!response.ok) return googleSignInError(response);
+                const result = await response.json();
+                if (result.pending === true) return json({ pending: true });
+                if (!result.member?.id || !result.member?.email) throw new ServiceError(503, 'Could not verify your Soundbrenner account.');
+                return await env.ACCOUNTS.getByName(result.member.id).signIn(result.member, null);
+            }
+            if (request.method === 'POST' && pathname === '/account/login') {
+                throw new ServiceError(410, 'Update Mediaforge to sign in with your Soundbrenner Google account.');
             }
 
             const isSession = request.method === 'GET' && pathname === '/account/session';

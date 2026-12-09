@@ -1,8 +1,11 @@
+import SoundbrennerAppUI
 import Foundation
 
 struct TeamMember: Codable, Equatable, Sendable {
     let id: String
     let name: String
+    var avatarURL: URL? = nil
+    var email: String? = nil
 }
 
 struct TeamSession: Codable, Sendable {
@@ -10,9 +13,21 @@ struct TeamSession: Codable, Sendable {
     let member: TeamMember
     let expiresAt: Int64
     let monthlyLimitCents: Int
+    var loginEmail: String? = nil
+    var teamBillingAvailable: Bool? = nil
+
+    var accountEmail: String? { member.email ?? loginEmail }
+
+    var supportsTeamBilling: Bool { teamBillingAvailable ?? true }
+
+    var hasExpiry: Bool { expiresAt != 9_007_199_254_740_991 }
 
     var isExpired: Bool {
-        Date().timeIntervalSince1970 * 1_000 >= Double(expiresAt)
+        isExpired(at: .now)
+    }
+
+    func isExpired(at date: Date) -> Bool {
+        hasExpiry && date.timeIntervalSince1970 * 1_000 >= Double(expiresAt)
     }
 }
 
@@ -44,7 +59,16 @@ enum GenerationCredential: Sendable {
 struct TeamAccessError: LocalizedError {
     let status: Int
     let message: String
+    var code: String? = nil
     var errorDescription: String? { message }
+    var isInvalidSession: Bool {
+        guard status == 401 else { return false }
+        if let code { return code == "invalid_session" }
+        return [
+            "Your Soundbrenner session has expired. Sign in again.",
+            "Sign in to Mediaforge again.",
+        ].contains(message)
+    }
 }
 
 final class MediaforgeNoRedirectDelegate: NSObject, URLSessionTaskDelegate {
@@ -76,10 +100,11 @@ enum TeamAccessService {
         let member: TeamMember
         let expiresAt: Int64
         let monthlyLimitCents: Int
+        let teamBillingAvailable: Bool?
     }
 
     private struct ErrorEnvelope: Decodable {
-        struct Detail: Decodable { let message: String }
+        struct Detail: Decodable { let message: String; let code: String? }
         let error: Detail
     }
 
@@ -87,18 +112,28 @@ enum TeamAccessService {
         configuration: .ephemeral, delegate: MediaforgeNoRedirectDelegate(), delegateQueue: nil
     )
 
-    static func signIn(email: String, password: String) async throws -> TeamSession {
-        let body = try JSONEncoder().encode(["email": email, "password": password])
-        return try await send("account/login", method: "POST", body: body)
+    @MainActor
+    static func signInWithGoogle() async throws -> TeamSession {
+        struct Pending: Decodable { let pending: Bool? }
+        return try await MacGoogleSignIn.run {
+            try await send("account/google/start", method: "POST", timeout: 20)
+        } finish: { proof in
+            let body = try JSONEncoder().encode(["proof": proof])
+            let data = try await responseData("account/google/finish", method: "POST", body: body, timeout: 30)
+            if try JSONDecoder().decode(Pending.self, from: data).pending == true { return nil }
+            return try JSONDecoder().decode(TeamSession.self, from: data)
+        }
     }
 
     static func verify(_ session: TeamSession) async throws -> TeamSession {
-        let status: Status = try await send("account/session", token: session.token)
+        let status: Status = try await send("account/session", token: session.token, timeout: 12)
         return TeamSession(
             token: session.token,
             member: status.member,
             expiresAt: status.expiresAt,
-            monthlyLimitCents: status.monthlyLimitCents
+            monthlyLimitCents: status.monthlyLimitCents,
+            loginEmail: session.loginEmail,
+            teamBillingAvailable: status.teamBillingAvailable ?? session.teamBillingAvailable
         )
     }
 
@@ -111,11 +146,19 @@ enum TeamAccessService {
         _ path: String,
         method: String = "GET",
         token: String? = nil,
-        body: Data? = nil
+        body: Data? = nil,
+        timeout: TimeInterval = 150
     ) async throws -> T {
+        let data = try await responseData(path, method: method, token: token, body: body, timeout: timeout)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private static func responseData(
+        _ path: String, method: String, token: String? = nil, body: Data? = nil, timeout: TimeInterval
+    ) async throws -> Data {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = method
-        request.timeoutInterval = 150
+        request.timeoutInterval = timeout
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -124,8 +167,8 @@ enum TeamAccessService {
         let decoder = JSONDecoder()
         guard (200..<300).contains(http.statusCode) else {
             let detail = try? decoder.decode(ErrorEnvelope.self, from: data)
-            throw TeamAccessError(status: http.statusCode, message: detail?.error.message ?? "Mediaforge team sign-in is unavailable.")
+            throw TeamAccessError(status: http.statusCode, message: detail?.error.message ?? "Mediaforge team sign-in is unavailable.", code: detail?.error.code)
         }
-        return try decoder.decode(T.self, from: data)
+        return data
     }
 }

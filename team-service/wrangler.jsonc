@@ -6,7 +6,11 @@
   "workers_dev": true,
   "preview_urls": false,
   "upload_source_maps": true,
-  "services": [{ "binding": "AUTH", "service": "showtime" }],
+  "services": [
+    { "binding": "AUTH", "service": "showtime" },
+    { "binding": "BACKSTAGE_ACCESS", "service": "showtime", "entrypoint": "BackstageAccess" },
+    { "binding": "GOOGLE_SIGN_IN", "service": "showtime", "entrypoint": "GoogleAppSignIn" }
+  ],
   "durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "MediaforgeAccount" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MediaforgeAccount"] }],
   "ratelimits": [

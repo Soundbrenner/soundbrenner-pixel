@@ -8,9 +8,11 @@ let package = Package(
     platforms: [
         .macOS(.v14)
     ],
+    dependencies: [.package(path: "Vendor/SoundbrennerAppUI")],
     targets: [
         .executableTarget(
-            name: "Mediaforge"
+            name: "Mediaforge",
+            dependencies: [.product(name: "SoundbrennerAppUI", package: "SoundbrennerAppUI")]
         ),
         .testTarget(
             name: "MediaforgeTests",

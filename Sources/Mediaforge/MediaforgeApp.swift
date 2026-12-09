@@ -1,13 +1,14 @@
 import AppKit
 import Darwin
 import SwiftUI
+import SoundbrennerAppUI
 #if MEDIAFORGE_DIRECT_DISTRIBUTION
 import Sparkle
 
 @MainActor
 private final class MediaforgeUpdates: NSObject, SPUStandardUserDriverDelegate {
-    private lazy var controller = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self
+    private lazy var controller = MacUpdateController(
+        updaterDelegate: nil, userDriverDelegate: self
     )
 
     func start() {
@@ -96,6 +97,7 @@ struct MediaforgeApp: App {
         updates.start()
     }
 #endif
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var galleryStore = GalleryStore()
     @StateObject private var cameraProfileStore = CameraProfileStore()
     @StateObject private var appModel = AppModel()
@@ -120,12 +122,21 @@ struct MediaforgeApp: App {
         }
         .defaultSize(width: 1240, height: 800)
         .windowToolbarStyle(.unified)
-#if MEDIAFORGE_DIRECT_DISTRIBUTION
         .commands {
             CommandGroup(after: .appInfo) {
+#if MEDIAFORGE_DIRECT_DISTRIBUTION
                 Button("Check for updates…", action: updates.check)
+#endif
+                Menu("Account") {
+                    if let session = appModel.workspaceSession {
+                        MacAccountMenuDetails(name: session.member.name, email: session.accountEmail)
+                        MediaforgeAccountActions(appModel: appModel, session: session)
+                    } else {
+                        MacAccountMenuDetails(name: nil)
+                        Button("Log in…") { openWindow(id: "mediaforge") }
+                    }
+                }
             }
         }
-#endif
     }
 }

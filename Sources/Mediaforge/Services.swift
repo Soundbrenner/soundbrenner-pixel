@@ -213,6 +213,25 @@ final class AppPreferencesStore {
     private let randomPresetCategoriesKey = "random_prompt_preset_categories_v1"
     private let legacySelectedModelIDsKey = "selected_model_ids"
 
+    var usesPersonalOpenAIKey: Bool {
+        get { defaults.bool(forKey: "uses_personal_openai_key") }
+        set { defaults.set(newValue, forKey: "uses_personal_openai_key") }
+    }
+
+    func clearWorkDraft() {
+        let workKeys = [
+            formKey, selectedModelIDKey, legacySelectedModelIDsKey, selectedModelIDsKey,
+            useRandomModelKey, randomModelModeKey, selectedCameraIDKey, selectedProductIDKey,
+            selectedAdAngleIDKey, selectedAdAngleIDsKey, randomAdAngleKey, selectedPromotionalContextIDKey,
+            selectedPromotionalContextIDsKey, randomPromotionalContextKey, selectedPresetIDsKey,
+            selectedPresetIDListsKey, randomPresetCategoriesKey,
+        ]
+        for key in workKeys {
+            defaults.removeObject(forKey: key)
+            legacyDefaults?.removeObject(forKey: key)
+        }
+    }
+
     func loadForm() -> GenerationForm? {
         if let data = defaults.data(forKey: formKey),
            let form = try? JSONDecoder().decode(GenerationForm.self, from: data) {
@@ -980,6 +999,11 @@ final class GalleryStore: ObservableObject {
         self.metadataURL = baseURL.appendingPathComponent("jobs.json")
         self.pendingMetadataURL = baseURL.appendingPathComponent("pending-jobs.json")
         loadHistory()
+    }
+
+    func clearRevokedGallery() {
+        jobs = []
+        imageCache.removeAllObjects()
     }
 
     func loadHistory() {
@@ -4033,7 +4057,11 @@ final class AppModel: ObservableObject {
     @Published var availableImageModels: [ImageModelOption] = OpenAIImageService.defaultImageModels
     @Published var imageModelRefreshStatus = "Using default image model list."
     @Published private(set) var teamSession: TeamSession?
-    @Published private(set) var teamSessionNeedsSignIn = false
+    @Published private var teamSessionVerified = false
+    @Published private(set) var isVerifyingTeamSession = false
+    @Published var usesPersonalOpenAIKey = false {
+        didSet { preferences.usesPersonalOpenAIKey = usesPersonalOpenAIKey }
+    }
     @Published private(set) var isChangingTeamSession = false
     @Published private(set) var teamAccessMessage: String?
 
@@ -4050,6 +4078,9 @@ final class AppModel: ObservableObject {
     private let referenceImagesDirectoryURL: URL
     private var isRestoringPreferences = false
     private var pendingFormPersistenceTask: Task<Void, Never>?
+    private var generationAccess = UUID()
+    private static let offboardingKey = "employeeOffboardingPending"
+    private static let rejectedSessionKey = "teamSessionRejected"
 
     init() {
         referenceImagesDirectoryURL = Self.referenceImagesDirectory()
@@ -4070,47 +4101,145 @@ final class AppModel: ObservableObject {
         randomPresetCategories = preferences.loadRandomPresetCategories()
         apiKey = apiKeyStore.read()
         geminiAPIKey = geminiAPIKeyStore.read()
-        if let data = teamSessionStore.read().data(using: .utf8) {
+        if !UserDefaults.standard.bool(forKey: Self.offboardingKey),
+           !UserDefaults.standard.bool(forKey: Self.rejectedSessionKey),
+           let data = teamSessionStore.read().data(using: .utf8) {
             teamSession = try? JSONDecoder().decode(TeamSession.self, from: data)
         }
-        teamSessionNeedsSignIn = teamSession?.isExpired ?? false
+        usesPersonalOpenAIKey = preferences.usesPersonalOpenAIKey
         isRestoringPreferences = false
     }
 
-    func signInToTeam(email: String, password: String) async {
-        guard !isChangingTeamSession else { return }
+    var workspaceSession: TeamSession? {
+        guard let teamSession, !teamSession.isExpired else { return nil }
+        return teamSession
+    }
+
+    var canGenerateImages: Bool {
+        teamSessionVerified && workspaceSession != nil
+    }
+
+    private static var expiredTeamSession: TeamAccessError {
+        TeamAccessError(status: 401, message: "Sign in to Mediaforge to continue.", code: "invalid_session")
+    }
+
+    func signInToTeamWithGoogle() async throws {
+        guard !isChangingTeamSession, !isVerifyingTeamSession else { return }
+        try retryOffboardingCleanup()
         isChangingTeamSession = true
         teamAccessMessage = nil
         defer { isChangingTeamSession = false }
+        let session = try await TeamAccessService.signInWithGoogle()
+        try Task.checkCancellation()
+        guard !session.isExpired else {
+            throw TeamAccessError(status: 401, message: "Mediaforge couldn’t finish signing in. Try again.")
+        }
+        let data = try JSONEncoder().encode(session)
+        try teamSessionStore.write(String(decoding: data, as: UTF8.self))
+        UserDefaults.standard.removeObject(forKey: Self.rejectedSessionKey)
+        teamSession = session
+        teamSessionVerified = true
+    }
+
+    private func retryOffboardingCleanup() throws {
+        guard UserDefaults.standard.bool(forKey: Self.offboardingKey) else { return }
+        try teamSessionStore.write("")
+        let base = URL.applicationSupportDirectory
+        let workspace = base.appendingPathComponent("SoundbrennerMediaGenerator")
+        guard workspace.resolvingSymlinksInPath() == workspace.standardizedFileURL else {
+            throw AppError.apiError("Mediaforge could not verify the local workspace location.")
+        }
+        let entries = [
+            workspace.appendingPathComponent("Images"),
+            workspace.appendingPathComponent("ReferenceImages"),
+            workspace.appendingPathComponent("jobs.json"),
+            workspace.appendingPathComponent("pending-jobs.json"),
+        ] + ["Models", "CameraProfiles", "Products", "AdAngles", "PromotionalContexts", "PromptPresets"]
+            .map { base.appendingPathComponent("SoundbrennerMediaGenerator" + $0) }
+        for entry in entries {
+            do { try fileManager.removeItem(at: entry) }
+            catch CocoaError.fileNoSuchFile {}
+        }
+        preferences.clearWorkDraft()
+        UserDefaults.standard.removeObject(forKey: "sharedImageGenerationFolderBookmark")
+        UserDefaults.standard.removeObject(forKey: Self.offboardingKey)
+    }
+
+    private func stopWorkspaceActivity() {
+        generationAccess = UUID()
+        teamSessionVerified = false
+        pendingFormPersistenceTask?.cancel()
+        pendingGenerations = []
+        selectedJobID = nil
+        syncGenerationState()
+    }
+
+    private func offboardWorkspace() {
+        UserDefaults.standard.set(true, forKey: Self.offboardingKey)
+        teamSession = nil
+        stopWorkspaceActivity()
+        isRestoringPreferences = true
+        form = GenerationForm()
+        selectedModelIDs = []
+        selectedCameraID = nil
+        selectedProductID = nil
+        selectedAdAngleIDs = []
+        selectedPromotionalContextIDs = []
+        selectedPresetIDs = [:]
+        randomPresetCategories = []
+        isRestoringPreferences = false
         do {
-            let session = try await TeamAccessService.signIn(email: email, password: password)
-            let data = try JSONEncoder().encode(session)
-            try teamSessionStore.write(String(decoding: data, as: UTF8.self))
-            teamSession = session
-            teamSessionNeedsSignIn = false
-            await refreshAvailableImageModels()
+            try retryOffboardingCleanup()
+            teamAccessMessage = "Work access was revoked. The local workspace was removed."
         } catch {
-            teamAccessMessage = error.localizedDescription
+            teamAccessMessage = "Logged out. Local workspace cleanup will retry."
         }
     }
 
     func verifyTeamSession() async {
-        guard let session = teamSession, !teamSessionNeedsSignIn, !isChangingTeamSession else { return }
+        if UserDefaults.standard.bool(forKey: Self.offboardingKey) {
+            offboardWorkspace()
+            return
+        }
+        guard let session = teamSession, !isVerifyingTeamSession, !isChangingTeamSession else { return }
+        isVerifyingTeamSession = true
+        defer { isVerifyingTeamSession = false }
         do {
             let verified = try await TeamAccessService.verify(session)
             guard teamSession?.token == session.token else { return }
+            guard !verified.isExpired else { throw Self.expiredTeamSession }
+            if verified.expiresAt != session.expiresAt, let encoded = try? JSONEncoder().encode(verified) {
+                try? teamSessionStore.write(String(decoding: encoded, as: UTF8.self))
+            }
             teamSession = verified
-        } catch let error as TeamAccessError where error.status == 401 {
+            teamSessionVerified = true
+            teamAccessMessage = nil
+        } catch let error as TeamAccessError where [401, 403].contains(error.status) {
             guard teamSession?.token == session.token else { return }
-            teamSessionNeedsSignIn = true
-            teamAccessMessage = error.localizedDescription
+            if error.status == 401, error.code == "employee_inactive" {
+                offboardWorkspace()
+                return
+            }
+            // Keep a rejected session locked across launches even if Keychain deletion fails.
+            UserDefaults.standard.set(true, forKey: Self.rejectedSessionKey)
+            teamSession = nil
+            stopWorkspaceActivity()
+            try? teamSessionStore.write("")
+            teamAccessMessage = error.isInvalidSession ? nil : error.localizedDescription
         } catch {
-            // A temporary outage does not change the selected billing account.
+            guard teamSession?.token == session.token, !teamSessionVerified, !Task.isCancelled else { return }
+            teamAccessMessage = "Couldn’t check work access. Mediaforge will try again."
         }
     }
 
+    func expireTeamSession(_ session: TeamSession) {
+        guard teamSession?.token == session.token, teamSession?.isExpired == true else { return }
+        stopWorkspaceActivity()
+        teamAccessMessage = nil
+    }
+
     func signOutOfTeam() async {
-        guard let session = teamSession, !isChangingTeamSession else { return }
+        guard let session = workspaceSession, !isChangingTeamSession, !isGenerating else { return }
         isChangingTeamSession = true
         teamAccessMessage = nil
         defer { isChangingTeamSession = false }
@@ -4120,8 +4249,8 @@ final class AppModel: ObservableObject {
             teamAccessMessage = error.localizedDescription
             return
         }
+        teamSessionVerified = false
         teamSession = nil
-        teamSessionNeedsSignIn = false
         do {
             try await TeamAccessService.signOut(session.token)
         } catch {
@@ -4168,9 +4297,11 @@ final class AppModel: ObservableObject {
     }
 
     func refreshAvailableImageModels() async {
+        guard workspaceSession == nil || canGenerateImages else { return }
+        let sessionToken = workspaceSession?.token
         guard let credential = try? openAICredential() else {
             availableImageModels = OpenAIImageService.defaultImageModels
-            imageModelRefreshStatus = "Sign in or add an API key to refresh the live model list."
+            imageModelRefreshStatus = "Log in and check your OpenAI billing settings to refresh the live model list."
             if !availableImageModels.contains(where: { $0.id == form.imageModel }) {
                 form.imageModel = availableImageModels.first?.id ?? ImageModelOption.preferredModel
             }
@@ -4179,12 +4310,14 @@ final class AppModel: ObservableObject {
 
         do {
             let models = try await service.fetchAvailableImageModels(credential: credential)
+            guard workspaceSession?.token == sessionToken else { return }
             availableImageModels = models
             if !models.contains(where: { $0.id == form.imageModel }) {
                 form.imageModel = models.first?.id ?? ImageModelOption.preferredModel
             }
             imageModelRefreshStatus = "Live model list refreshed from the API."
         } catch {
+            guard workspaceSession?.token == sessionToken else { return }
             availableImageModels = OpenAIImageService.defaultImageModels
             if !availableImageModels.contains(where: { $0.id == form.imageModel }) {
                 form.imageModel = availableImageModels.first?.id ?? ImageModelOption.preferredModel
@@ -4648,6 +4781,7 @@ final class AppModel: ObservableObject {
             userReferenceImages: userReferenceImages
         )
         pendingGenerations.insert(pendingBatch, at: 0)
+        let access = generationAccess
 
         Task {
             var payloads = [GeneratedImagePayload]()
@@ -4663,6 +4797,7 @@ final class AppModel: ObservableObject {
                         detail: "Sending randomized prompt \(requestIndex) of \(requestForms.count) to \(requestForm.imageModel.isGeminiImageModel ? "Nano Banana Pro" : "OpenAI")."
                     )
                     let result = try await generateWithRetry(
+                        access: access,
                         credential: credential,
                         form: requestForm,
                         referenceImageURLs: referenceURLsByRequest.indices.contains(requestOffset)
@@ -4672,6 +4807,7 @@ final class AppModel: ObservableObject {
                         requestIndex: requestIndex,
                         requestTotal: requestForms.count
                     )
+                    guard generationAccess == access else { return }
                     payloads.append(contentsOf: result.payloads)
                     finalForms.append(result.form)
                     usedQualityFallback = usedQualityFallback || result.usedQualityFallback
@@ -4711,6 +4847,7 @@ final class AppModel: ObservableObject {
                     : "Generated \(payloads.count) random-model image\(payloads.count == 1 ? "" : "s")."
                 lastError = nil
             } catch {
+                guard generationAccess == access else { return }
                 removePendingGeneration(id: pendingBatch.id)
                 try? galleryStore.removePendingRecord(id: pendingBatch.id)
                 var failedForm = firstRequestForm
@@ -4817,10 +4954,12 @@ final class AppModel: ObservableObject {
             userReferenceImages: userReferenceImages
         )
         pendingGenerations.insert(pendingBatch, at: 0)
+        let access = generationAccess
 
         Task {
             do {
                 let result = try await generateWithRetry(
+                    access: access,
                     credential: credential,
                     form: requestForm,
                     referenceImageURLs: referenceURLs,
@@ -4828,6 +4967,7 @@ final class AppModel: ObservableObject {
                     requestIndex: 1,
                     requestTotal: 1
                 )
+                guard generationAccess == access else { return }
                 let job = try galleryStore.addJob(
                     form: result.form,
                     inputPrompt: inputPrompt,
@@ -4856,6 +4996,7 @@ final class AppModel: ObservableObject {
                     : "Generated \(result.payloads.count) image\(result.payloads.count == 1 ? "" : "s")."
                 lastError = nil
             } catch {
+                guard generationAccess == access else { return }
                 removePendingGeneration(id: pendingBatch.id)
                 try? galleryStore.removePendingRecord(id: pendingBatch.id)
                 let failedJob = try? galleryStore.addFailedJob(
@@ -4972,10 +5113,12 @@ final class AppModel: ObservableObject {
             syncGenerationState()
             statusMessage = "Retry queued."
             lastError = nil
+            let access = generationAccess
 
             Task {
                 do {
                     let result = try await generateWithRetry(
+                        access: access,
                         credential: credential,
                         form: requestForm,
                         referenceImageURLs: referenceURLs,
@@ -4983,6 +5126,7 @@ final class AppModel: ObservableObject {
                         requestIndex: 1,
                         requestTotal: 1
                     )
+                    guard generationAccess == access else { return }
                     let newJob = try galleryStore.addJob(
                         form: result.form,
                         inputPrompt: job.inputPrompt,
@@ -5011,6 +5155,7 @@ final class AppModel: ObservableObject {
                         : "Retry generated \(result.payloads.count) image\(result.payloads.count == 1 ? "" : "s")."
                     lastError = nil
                 } catch {
+                    guard generationAccess == access else { return }
                     removePendingGeneration(id: pendingBatch.id)
                     try? galleryStore.removePendingRecord(id: pendingBatch.id)
                     let failedJob = try? galleryStore.addFailedJob(
@@ -5488,6 +5633,8 @@ final class AppModel: ObservableObject {
     }
 
     private func generationCredential(for form: GenerationForm) throws -> GenerationCredential {
+        guard workspaceSession != nil else { throw Self.expiredTeamSession }
+        guard canGenerateImages else { throw AppError.apiError("Mediaforge is checking work access. Try again shortly.") }
         if form.imageModel.isGeminiImageModel {
             let trimmedKey = geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedKey.isEmpty else {
@@ -5499,12 +5646,9 @@ final class AppModel: ObservableObject {
     }
 
     private func openAICredential() throws -> GenerationCredential {
-        if let session = teamSession {
-            guard !session.isExpired, !teamSessionNeedsSignIn else {
-                throw TeamAccessError(status: 401, message: "Your Soundbrenner session has expired. Sign in again.")
-            }
-            return .team(session.token)
-        }
+        guard let session = workspaceSession else { throw Self.expiredTeamSession }
+        guard canGenerateImages else { throw AppError.apiError("Mediaforge is checking work access. Try again shortly.") }
+        if session.supportsTeamBilling && !usesPersonalOpenAIKey { return .team(session.token) }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
             throw AppError.missingAPIKey
@@ -5513,6 +5657,7 @@ final class AppModel: ObservableObject {
     }
 
     private func generateWithRetry(
+        access: UUID,
         credential: GenerationCredential,
         form: GenerationForm,
         referenceImageURLs: [URL],
@@ -5525,6 +5670,7 @@ final class AppModel: ObservableObject {
         var usedQualityFallback = false
 
         for attempt in 1...Self.maxGenerationAttempts {
+            guard generationAccess == access else { throw CancellationError() }
             do {
                 let requestPrefix = requestTotal > 1 ? "Request \(requestIndex)/\(requestTotal) · " : ""
                 let referenceText = referenceImageURLs.isEmpty ? "no reference photos" : "\(referenceImageURLs.count) reference photo\(referenceImageURLs.count == 1 ? "" : "s")"
@@ -5563,6 +5709,7 @@ final class AppModel: ObservableObject {
                     usedQualityFallback: usedQualityFallback
                 )
             } catch let error as AppError where error.isRetriableGenerationTransportError {
+                guard generationAccess == access else { throw CancellationError() }
                 lastError = error
 
                 if !workingForm.imageModel.isGeminiImageModel,

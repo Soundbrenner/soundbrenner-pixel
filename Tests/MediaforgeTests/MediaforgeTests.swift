@@ -2,6 +2,24 @@ import Foundation
 import Testing
 @testable import Mediaforge
 
+@Test func savedTeamSessionDecodesAndExpiresAtItsDeadline() throws {
+    // Earlier versions did not store an email alongside the authenticated session.
+    let session = try JSONDecoder().decode(TeamSession.self, from: Data("""
+        {"token":"fixture","member":{"id":"fixture","name":"Fixture"},"expiresAt":2000,"monthlyLimitCents":1000}
+        """.utf8))
+    #expect(session.loginEmail == nil)
+    #expect(!session.isExpired(at: Date(timeIntervalSince1970: 1)))
+    #expect(session.isExpired(at: Date(timeIntervalSince1970: 2)))
+}
+
+@Test func expiredSessionResponsesAreDistinguishedFromAccessErrors() {
+    #expect(TeamAccessError(status: 401, message: "Sign in to Mediaforge to continue.", code: "invalid_session").isInvalidSession)
+    #expect(TeamAccessError(status: 401, message: "Your Soundbrenner session has expired. Sign in again.").isInvalidSession)
+    #expect(TeamAccessError(status: 401, message: "Sign in to Mediaforge again.").isInvalidSession)
+    #expect(!TeamAccessError(status: 401, message: "Work access was revoked.", code: "employee_inactive").isInvalidSession)
+    #expect(!TeamAccessError(status: 403, message: "Access denied.").isInvalidSession)
+}
+
 @Test @MainActor func galleryPreservesHistoryWhenPendingRecordsAreUnreadable() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

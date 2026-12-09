@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 import SwiftUI
+import SoundbrennerAppUI
 
 private extension Color {
     // The light gradient stop in Mediaforge.icon, #FAF5E9 in sRGB.
@@ -76,20 +77,6 @@ private struct ColoredGlassHover: ViewModifier {
     }
 }
 
-private struct GeneratorFooterPlacement<Footer: View>: ViewModifier {
-    let footer: Footer
-
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.safeAreaBar(edge: .bottom, spacing: 0) { footer }
-        } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                footer.background(.bar)
-            }
-        }
-    }
-}
-
 private extension View {
     func workspaceSection() -> some View {
         padding(14)
@@ -106,46 +93,6 @@ private enum SidebarLayout {
     static let minWidth: CGFloat = 380
     static let idealWidth: CGFloat = 460
     static let maxWidth: CGFloat = 560
-}
-
-private struct InitialWindowFocus: NSViewRepresentable {
-    func makeNSView(context: Context) -> FocusView {
-        FocusView()
-    }
-
-    func updateNSView(_ nsView: FocusView, context: Context) {}
-
-    final class FocusView: NSView {
-        private weak var configuredWindow: NSWindow?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self)
-            guard let window, configuredWindow !== window else { return }
-            if window.isKeyWindow {
-                resetInitialFocus(in: window)
-            } else {
-                NotificationCenter.default.addObserver(
-                    self, selector: #selector(windowDidBecomeKey(_:)),
-                    name: NSWindow.didBecomeKeyNotification, object: window
-                )
-            }
-        }
-
-        @objc private func windowDidBecomeKey(_ notification: Notification) {
-            guard let window = notification.object as? NSWindow else { return }
-            resetInitialFocus(in: window)
-        }
-
-        private func resetInitialFocus(in window: NSWindow) {
-            configuredWindow = window
-            NotificationCenter.default.removeObserver(self)
-            // Leave the window itself focused after SwiftUI chooses a startup control.
-            DispatchQueue.main.async { [weak window] in
-                _ = window?.makeFirstResponder(nil)
-            }
-        }
-    }
 }
 
 private struct MultiSelectOption<ID: Hashable>: Identifiable {
@@ -194,17 +141,64 @@ struct ContentView: View {
     @State private var previewedImage: GalleryPreviewItem?
     @State private var previewedPrompt: GalleryPromptPreview?
     @State private var promptSearch = ""
-    @State private var isTeamSignInPresented = false
-    @State private var teamEmail = ""
-    @State private var teamPassword = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     private let columns = [
         GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 16)
     ]
 
     var body: some View {
+        Group {
+            if appModel.workspaceSession != nil {
+                workspace
+            } else {
+                teamSignIn
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                await appModel.verifyTeamSession()
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
+        .onChange(of: appModel.workspaceSession?.token) { previous, current in
+            if previous != nil, current == nil {
+                previewedImage = nil
+                previewedPrompt = nil
+                promptSearch = ""
+                appModel.isModelManagerPresented = false
+                appModel.isCameraManagerPresented = false
+                galleryStore.clearRevokedGallery()
+            }
+            if previous == nil, current != nil {
+                galleryStore.loadHistory()
+                promptModelStore.reloadStorageLocation()
+                cameraProfileStore.reloadStorageLocation()
+                productReferenceStore.reload()
+                adAngleStore.reload()
+                promotionalContextStore.reload()
+                promptPresetStore.reload()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await appModel.verifyTeamSession() } }
+        }
+        .task(id: appModel.teamSession?.expiresAt) {
+            guard let session = appModel.teamSession, session.hasExpiry else { return }
+            while !session.isExpired {
+                let remaining = Double(session.expiresAt) / 1_000 - Date().timeIntervalSince1970
+                do { try await Task.sleep(for: .seconds(min(max(remaining, 0), 3_600))) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            appModel.expireTeamSession(session)
+        }
+    }
+
+    private var workspace: some View {
         NavigationSplitView {
             GeneratorSidebar()
+                .macAutosaveSidebarWidth()
                 // Let the split view own the live divider position.
                 .navigationSplitViewColumnWidth(
                     min: SidebarLayout.minWidth,
@@ -215,16 +209,7 @@ struct ContentView: View {
             searchableGallery.navigationTitle("Gallery")
         }
         .navigationSplitViewStyle(.balanced)
-        .background(InitialWindowFocus().allowsHitTesting(false).accessibilityHidden(true))
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                accountMenu
-            }
-        }
-        .sheet(isPresented: $isTeamSignInPresented, onDismiss: { teamPassword = "" }) {
-            teamSignIn
-        }
-        .task { await appModel.verifyTeamSession() }
+        .macNeutralInitialFocus()
         .sheet(isPresented: $appModel.isModelManagerPresented) {
             ModelManagerSheet()
                 .environmentObject(promptModelStore)
@@ -234,10 +219,14 @@ struct ContentView: View {
                 .environmentObject(cameraProfileStore)
         }
         .sheet(item: $previewedImage) { item in
-            ImagePreviewSheet(item: item)
+            if appModel.workspaceSession != nil {
+                ImagePreviewSheet(item: item)
+            }
         }
         .sheet(item: $previewedPrompt) { item in
-            GalleryPromptSheet(item: item)
+            if appModel.workspaceSession != nil {
+                GalleryPromptSheet(item: item)
+            }
         }
     }
 
@@ -250,89 +239,65 @@ struct ContentView: View {
         }
     }
 
-    private var accountMenu: some View {
-        Menu {
-            if let session = appModel.teamSession {
-                Text(session.member.name)
-                if appModel.teamSessionNeedsSignIn || session.isExpired {
-                    Button("Log in again") { isTeamSignInPresented = true }
-                } else {
-                    let budget = Double(session.monthlyLimitCents) / 100
-                    Text("\(budget, format: .currency(code: "USD")) monthly OpenAI limit")
-                }
-                Divider()
-                Button("Log out") { Task { await appModel.signOutOfTeam() } }
-            } else {
-                Button("Log in with Soundbrenner") { isTeamSignInPresented = true }
-            }
-            if let message = appModel.teamAccessMessage {
-                Text(message)
-            }
-        } label: {
-            Label("Soundbrenner account", systemImage: "person.crop.circle")
-        }
-        .help("Soundbrenner account")
-        .disabled(appModel.isChangingTeamSession || appModel.isGenerating)
-    }
-
     private var teamSignIn: some View {
-        VStack(spacing: 20) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable().interpolation(.high)
-                .frame(width: 64, height: 64)
-                .accessibilityHidden(true)
-            Text("Log in to Mediaforge").font(.title.weight(.semibold))
-            Form {
-                TextField("", text: $teamEmail, prompt: Text("Soundbrenner email"))
-                    .accessibilityLabel("Soundbrenner email")
-                    .textContentType(.username)
-                SecureField("", text: $teamPassword, prompt: Text("Password"))
-                    .accessibilityLabel("Password")
-                    .textContentType(.password)
-            }
-            .labelsHidden()
-            .multilineTextAlignment(.leading)
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .fixedSize(horizontal: false, vertical: true)
-
+        VStack(spacing: 12) {
+            MacGoogleSignInLayout(
+                appName: "Mediaforge", isEnabled: !appModel.isChangingTeamSession && !appModel.isVerifyingTeamSession,
+                showsError: true, signIn: appModel.signInToTeamWithGoogle
+            )
+            .tint(.mediaforgeAccent)
             if let message = appModel.teamAccessMessage {
-                Text(message).font(.callout).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 20)
+                Text(message).font(.callout).foregroundStyle(.secondary)
             }
-
-            Button(action: logInToTeam) {
-                HStack(spacing: 8) {
-                    if appModel.isChangingTeamSession { ProgressView().controlSize(.small) }
-                    Text(appModel.isChangingTeamSession ? "Logging in…" : "Log in")
-                }
-                .frame(maxWidth: .infinity)
+            if appModel.teamSession != nil, appModel.teamAccessMessage != nil {
+                Button("Check saved session again") { Task { await appModel.verifyTeamSession() } }
+                    .buttonStyle(.link)
+                    .disabled(appModel.isChangingTeamSession || appModel.isVerifyingTeamSession)
             }
-            .buttonStyle(MediaforgeActionStyle(prominent: true))
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
-            .disabled(teamEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || teamPassword.isEmpty)
-            .padding(.horizontal, 20)
-
-            Button("Cancel") { teamPassword = ""; isTeamSignInPresented = false }
-                .buttonStyle(.link)
-                .keyboardShortcut(.cancelAction)
         }
-        .disabled(appModel.isChangingTeamSession)
-        .interactiveDismissDisabled(appModel.isChangingTeamSession)
-        .frame(width: 360)
-        .padding(24)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+struct MediaforgeAccountActions: View {
+    @ObservedObject var appModel: AppModel
+    let session: TeamSession
+
+    var body: some View {
+        if session.supportsTeamBilling && !appModel.usesPersonalOpenAIKey {
+            let budget = Double(session.monthlyLimitCents) / 100
+            Text("\(budget, format: .currency(code: "USD")) monthly OpenAI limit")
+        } else {
+            Text("OpenAI uses your personal key")
+        }
+        if let message = appModel.teamAccessMessage { Text(message) }
+        Button("Log out") { Task { await appModel.signOutOfTeam() } }
+            .disabled(appModel.isChangingTeamSession || appModel.isGenerating)
+    }
+}
+
+private struct GeneratorFooterBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let blur = NSVisualEffectView()
+        blur.material = .menu
+        blur.blendingMode = .withinWindow
+        blur.state = .active
+        blur.maskImage = NSImage(size: NSSize(width: 1, height: 128), flipped: false) { rect in
+            let bottom = NSColor.black.withAlphaComponent(0.92)
+            let gradient = NSGradient(
+                colors: [bottom, bottom, .clear],
+                atLocations: [0, 0.38, 1],
+                colorSpace: .deviceRGB
+            )
+            gradient?.draw(in: rect, angle: 90)
+            return true
+        }
+        return blur
     }
 
-    private func logInToTeam() {
-        let password = teamPassword
-        teamPassword = ""
-        Task {
-            await appModel.signInToTeam(email: teamEmail, password: password)
-            if appModel.teamAccessMessage == nil { isTeamSignInPresented = false }
-        }
-    }
+    func updateNSView(_ blur: NSVisualEffectView, context: Context) {}
 }
 
 private struct GeneratorSidebar: View {
@@ -382,13 +347,7 @@ private struct GeneratorSidebar: View {
     @State private var isApplyingCopiedSetup = false
 
     private var sidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                generationControls
-            }
-            .padding(20)
-        }
-        .modifier(GeneratorFooterPlacement(footer: generationFooter))
+        sidebarWithFooter
         .onAppear {
             // Stores restore their startup caches during initialization. Reloading
             // cloud-backed libraries here blocks the first window and defeats them.
@@ -471,7 +430,7 @@ private struct GeneratorSidebar: View {
                 } label: {
                     Label("Add photos", systemImage: "plus")
                 }
-                .buttonStyle(MediaforgeActionStyle())
+                .buttonStyle(.bordered)
             }
 
             ForEach(appModel.referenceImageURLs, id: \.self) { url in
@@ -593,6 +552,12 @@ private struct GeneratorSidebar: View {
 
                     Text("OpenAI")
                         .font(.subheadline.weight(.semibold))
+                    if appModel.workspaceSession?.supportsTeamBilling == true {
+                        Toggle("Use personal OpenAI key", isOn: $appModel.usesPersonalOpenAIKey)
+                            .onChange(of: appModel.usesPersonalOpenAIKey) { _, _ in
+                                Task { await appModel.refreshAvailableImageModels() }
+                            }
+                    }
                     SecureField("sk-...", text: $apiKeyDraft)
                         .textFieldStyle(.roundedBorder)
 
@@ -619,6 +584,32 @@ private struct GeneratorSidebar: View {
         .workspaceSection()
     }
 
+    private var sidebarWithFooter: some View {
+        MacAccountFooter { footerHeight in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    generationControls
+                }
+                .padding(20)
+            }
+            .contentMargins(.bottom, footerHeight, for: .scrollContent)
+            .contentMargins(.bottom, footerHeight, for: .scrollIndicators)
+        } footer: {
+            pinnedFooter
+        }
+    }
+
+    private var pinnedFooter: some View {
+        VStack(spacing: 0) {
+            generationFooter
+            if let session = appModel.workspaceSession {
+                MacAccountRow(name: session.member.name, email: session.accountEmail, avatarURL: session.member.avatarURL) {
+                    MediaforgeAccountActions(appModel: appModel, session: session)
+                }
+            }
+        }
+    }
+
     private var generationFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button(action: startGeneration) {
@@ -628,7 +619,7 @@ private struct GeneratorSidebar: View {
             }
             .buttonStyle(MediaforgeActionStyle(prominent: true))
             .controlSize(.large)
-            .disabled(galleryStore.historyError != nil)
+            .disabled(galleryStore.historyError != nil || !appModel.canGenerateImages)
 
             if let error = appModel.lastError {
                 Text(error)
@@ -645,6 +636,12 @@ private struct GeneratorSidebar: View {
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 14)
+        .background {
+            GeneratorFooterBlur()
+                .padding(.top, -42)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func startGeneration() {
@@ -1557,7 +1554,8 @@ private extension ContentView {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .task {
+        .task(id: appModel.canGenerateImages) {
+            guard appModel.canGenerateImages else { return }
             await appModel.refreshAvailableImageModels()
         }
     }
@@ -1673,7 +1671,7 @@ private extension ContentView {
     private func pendingActionButtons(for pending: PendingGenerationBatch) -> some View {
         HStack(spacing: 8) {
             Button("Copy setup") { copySetup(from: pending) }
-                .buttonStyle(MediaforgeActionStyle())
+                .buttonStyle(.borderless)
             Menu {
                 Button("View prompt") {
                     previewedPrompt = GalleryPromptPreview(id: pending.id, text: pending.prompt)
@@ -1765,11 +1763,12 @@ private extension ContentView {
                 HStack(spacing: 8) {
                     if job.isFailed {
                         Button("Retry") { retry(job) }
-                            .buttonStyle(MediaforgeActionStyle(prominent: true))
+                            .disabled(!appModel.canGenerateImages)
+                            .buttonStyle(.borderless)
                     }
 
                     Button("Copy setup") { copySetup(from: job) }
-                        .buttonStyle(MediaforgeActionStyle())
+                        .buttonStyle(.borderless)
 
                     Menu {
                         Button("View prompt") {
@@ -2097,7 +2096,7 @@ private extension ContentView {
                     Label("Export image", systemImage: "square.and.arrow.up")
                         .labelStyle(.iconOnly)
                 }
-                .buttonStyle(MediaforgeActionStyle())
+                .buttonStyle(.borderless)
                 .help("Export image")
 
                 Menu {
