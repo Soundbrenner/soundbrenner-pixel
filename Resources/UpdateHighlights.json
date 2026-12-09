@@ -1,4 +1,7 @@
 {
+  "65": [
+    "Store Mediaforge API keys in owner-only local credential files so updates never trigger macOS Keychain prompts."
+  ],
   "59": [
     "Fixed sidebar clipping when dragging the divider, including on narrower windows.",
     "Removed the Localize ads workflow."
