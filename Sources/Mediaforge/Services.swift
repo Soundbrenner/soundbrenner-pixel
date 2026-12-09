@@ -80,43 +80,23 @@ final class APIKeyStore {
             return trimmedValue
         }
 
-        guard let legacyValue = readLegacyKeychainValueWithoutPrompt(), !legacyValue.isEmpty else {
-            return ""
-        }
-        try? secureStore.write(legacyValue)
-        return legacyValue
+        return ""
     }
 
     func write(_ value: String) throws {
         try secureStore.write(value)
         defaults.removeObject(forKey: apiKeyKey)
     }
-
-    private func readLegacyKeychainValueWithoutPrompt() -> String? {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: legacyService,
-            kSecAttrAccount as String: legacyAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseAuthenticationContext as String: context
-        ]
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
 }
 
 final class SecureAPIKeyStore {
+    private static let directoryURL: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base
+            .appendingPathComponent("Mediaforge", isDirectory: true)
+            .appendingPathComponent("Credentials", isDirectory: true)
+    }()
+
     private let service: String
     private let account: String
 
@@ -125,18 +105,31 @@ final class SecureAPIKeyStore {
         self.account = account
     }
 
-    func read() -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
+    private var fileURL: URL {
+        let combined = "\(service)-\(account)"
+        let isSafe = !combined.isEmpty && combined.count <= 80 && combined.utf8.allSatisfy { byte in
+            (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90)
+                || (byte >= 97 && byte <= 122) || byte == 45 || byte == 95 || byte == 46
+        }
+        let stem: String
+        if isSafe {
+            stem = combined
+        } else {
+            let hex = Array("0123456789abcdef".utf8)
+            var out: [UInt8] = []
+            for byte in SHA256.hash(data: Data(combined.utf8)) {
+                out.append(hex[Int(byte >> 4)])
+                out.append(hex[Int(byte & 0x0f)])
+            }
+            stem = String(decoding: out, as: UTF8.self)
+        }
+        return Self.directoryURL.appendingPathComponent("\(stem).dat")
+    }
 
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
+    func read() -> String {
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
               let value = String(data: data, encoding: .utf8) else {
             return ""
         }
@@ -145,50 +138,32 @@ final class SecureAPIKeyStore {
 
     func write(_ value: String) throws {
         let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
+        let manager = FileManager.default
+        let destination = fileURL
 
         if trimmedValue.isEmpty {
-            let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw keychainError(status)
+            if manager.fileExists(atPath: destination.path) {
+                try manager.removeItem(at: destination)
             }
             return
         }
 
-        let encodedValue = Data(trimmedValue.utf8)
-        let updateStatus = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: encodedValue] as CFDictionary
-        )
-        if updateStatus == errSecSuccess {
-            return
+        try manager.createDirectory(at: Self.directoryURL, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        let temp = Self.directoryURL.appendingPathComponent(".\(UUID().uuidString).tmp")
+        guard manager.createFile(atPath: temp.path, contents: Data(trimmedValue.utf8),
+                                 attributes: [.posixPermissions: 0o600]) else {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [
+                NSLocalizedDescriptionKey: "Could not save the credential on this Mac."
+            ])
         }
-        guard updateStatus == errSecItemNotFound else {
-            throw keychainError(updateStatus)
+        if Darwin.rename(temp.path, destination.path) != 0 {
+            let code = errno
+            try? manager.removeItem(at: temp)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
+                NSLocalizedDescriptionKey: "Could not save the credential on this Mac."
+            ])
         }
-
-        var insert = query
-        insert[kSecValueData as String] = encodedValue
-        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let insertStatus = SecItemAdd(insert as CFDictionary, nil)
-        guard insertStatus == errSecSuccess else {
-            throw keychainError(insertStatus)
-        }
-    }
-
-    private func keychainError(_ status: OSStatus) -> NSError {
-        NSError(
-            domain: NSOSStatusErrorDomain,
-            code: Int(status),
-            userInfo: [
-                NSLocalizedDescriptionKey: SecCopyErrorMessageString(status, nil) as String?
-                    ?? "Could not save the API key securely."
-            ]
-        )
     }
 }
 
