@@ -5,7 +5,7 @@ const imageModels = [
     'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2',
     'gpt-image-2-2026-04-21', 'gpt-image-1.5', 'gpt-image-1-mini',
 ];
-const visionModels = ['gpt-6-luna', 'gpt-6.2-astra'];
+const visionModels = ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.3-astra'];
 const paidPaths = new Set(['/v1/images/generations', '/v1/images/edits', '/v1/chat/completions']);
 
 async function boundedBody(request, limit) {
