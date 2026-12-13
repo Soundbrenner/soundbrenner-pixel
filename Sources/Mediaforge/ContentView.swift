@@ -269,6 +269,9 @@ struct MediaforgeAccountActions: View {
         if session.supportsTeamBilling && !appModel.usesPersonalOpenAIKey {
             let budget = Double(session.monthlyLimitCents) / 100
             Text("\(budget, format: .currency(code: "USD")) monthly OpenAI limit")
+            if let usage = session.currentMonthUsage {
+                Text("\(usage.imagesGenerated) \(usage.imagesGenerated == 1 ? "image" : "images") generated this month")
+            }
         } else {
             Text("OpenAI uses your personal key")
         }
@@ -281,23 +284,69 @@ struct MediaforgeAccountActions: View {
 private struct GeneratorFooterBlur: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let blur = NSVisualEffectView()
-        blur.material = .menu
+        blur.material = .hudWindow
         blur.blendingMode = .withinWindow
         blur.state = .active
-        blur.maskImage = NSImage(size: NSSize(width: 1, height: 128), flipped: false) { rect in
-            let bottom = NSColor.black.withAlphaComponent(0.92)
-            let gradient = NSGradient(
-                colors: [bottom, bottom, .clear],
-                atLocations: [0, 0.38, 1],
-                colorSpace: .deviceRGB
-            )
-            gradient?.draw(in: rect, angle: 90)
-            return true
-        }
+        blur.maskImage = Self.makeMaskImage()
         return blur
     }
 
     func updateNSView(_ blur: NSVisualEffectView, context: Context) {}
+
+    private static func makeMaskImage() -> NSImage {
+        let height: CGFloat = 128
+        let maxAlpha: CGFloat = 0.88
+        let plateauEnd: CGFloat = 0.34
+        let steps = 12
+
+        var colors: [NSColor] = [NSColor.black.withAlphaComponent(maxAlpha)]
+        var locations: [CGFloat] = [0]
+
+        for step in 0...steps {
+            let progress = CGFloat(step) / CGFloat(steps)
+            // Cubic smoothstep eliminates banding at the top and bottom of the fade.
+            let eased = progress * progress * (3 - 2 * progress)
+            let alpha = maxAlpha * (1 - eased)
+            colors.append(NSColor.black.withAlphaComponent(alpha))
+            locations.append(plateauEnd + progress * (1 - plateauEnd))
+        }
+
+        return NSImage(size: NSSize(width: 1, height: height), flipped: false) { rect in
+            let gradient = NSGradient(colors: colors, atLocations: locations, colorSpace: .deviceRGB)
+            gradient?.draw(in: rect, angle: 90)
+            return true
+        }
+    }
+}
+
+enum GeneratorFooterBlurMath {
+    static func opacity(contentHeight: CGFloat, visibleMaxY: CGFloat, bottomInset: CGFloat) -> Double {
+        let remaining = contentHeight - (visibleMaxY - bottomInset)
+        // The sidebar stack uses 20pt bottom padding; fade the blur out smoothly
+        // as the final card rises clear of the floating Generate images button.
+        let clamped = min(max(Double((remaining - 12) / 40), 0), 1)
+        return (clamped * 100).rounded() / 100
+    }
+}
+
+private struct SidebarFooterBlurTracker: ViewModifier {
+    @Binding var opacity: Double
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollGeometryChange(for: Double.self) { geometry in
+                GeneratorFooterBlurMath.opacity(
+                    contentHeight: geometry.contentSize.height,
+                    visibleMaxY: geometry.visibleRect.maxY,
+                    bottomInset: geometry.contentInsets.bottom
+                )
+            } action: { _, updated in
+                opacity = updated
+            }
+        } else {
+            content
+        }
+    }
 }
 
 private struct GeneratorSidebar: View {
@@ -345,6 +394,7 @@ private struct GeneratorSidebar: View {
     @State private var sharedProfileFolderStatus = SharedProfileStorage.statusText()
     @State private var shotModeSelections: [ShotMode: ShotModeSelectionSnapshot] = [:]
     @State private var isApplyingCopiedSetup = false
+    @State private var footerBlurOpacity: Double = 1
 
     private var sidebar: some View {
         sidebarWithFooter
@@ -594,6 +644,7 @@ private struct GeneratorSidebar: View {
             }
             .contentMargins(.bottom, footerHeight, for: .scrollContent)
             .contentMargins(.bottom, footerHeight, for: .scrollIndicators)
+            .modifier(SidebarFooterBlurTracker(opacity: $footerBlurOpacity))
         } footer: {
             pinnedFooter
         }
@@ -638,6 +689,7 @@ private struct GeneratorSidebar: View {
         .padding(.bottom, 14)
         .background {
             GeneratorFooterBlur()
+                .opacity(footerBlurOpacity)
                 .padding(.top, -42)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)

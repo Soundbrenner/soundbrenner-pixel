@@ -1,4 +1,9 @@
 {
+  "67": [
+    "Added GPT Image 2.6 Sunburst, GPT Image 2.6 Flare, and Nano Banana 3 as available image models.",
+    "Added per-Google-login monthly usage tracking for Soundbrenner team billing, shown right in your account menu.",
+    "Smoothed the sidebar footer blur so it fades cleanly as you reach the bottom of the generation controls."
+  ],
   "66": [
     "The app checks for a new version on every launch and prompts you to update when one is available."
   ],

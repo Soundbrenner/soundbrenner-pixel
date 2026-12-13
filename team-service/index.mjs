@@ -2,11 +2,21 @@ import { DurableObject } from 'cloudflare:workers';
 import { Account, ServiceError, errorResponse, hash, json } from './accounts.mjs';
 
 const imageModels = [
+    'gpt-image-2.6-sunburst', 'gpt-image-2.6-flare',
     'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2',
     'gpt-image-2-2026-04-21', 'gpt-image-1.5', 'gpt-image-1-mini',
 ];
 const visionModels = ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.3-astra'];
 const paidPaths = new Set(['/v1/images/generations', '/v1/images/edits', '/v1/chat/completions']);
+const usageAdminEmails = new Set(['florian@soundbrenner.com']);
+const usageLedgerName = '__usage_ledger__';
+
+function validMonthParam(url) {
+    const raw = new URL(url).searchParams.get('month');
+    if (!raw) return Account.monthKey();
+    if (!/^\d{4}-\d{2}$/.test(raw)) throw new ServiceError(400, 'Month must use YYYY-MM format.');
+    return raw;
+}
 
 async function boundedBody(request, limit) {
     const declared = request.headers.get('Content-Length');
@@ -54,22 +64,26 @@ async function generationBody(request, path) {
         } catch {
             throw new ServiceError(400, 'Could not read the reference images.');
         }
-        checkImageRequest(form.get('model'), Number(form.get('n') ?? 1));
+        const model = form.get('model');
+        const imageCount = Number(form.get('n') ?? 1);
+        checkImageRequest(model, imageCount);
         const allowed = new Set(['model', 'n', 'prompt', 'size', 'quality', 'output_format', 'output_compression', 'moderation', 'image[]']);
         if ([...form.keys()].some(field => !allowed.has(field))
             || [...allowed].some(field => field !== 'image[]' && form.getAll(field).length > 1)) {
             throw new ServiceError(400, 'The image request contains unsupported fields.');
         }
-        return { body: blob, contentType };
+        return { body: blob, contentType, usageEvent: { kind: 'image_edit', model, imageCount } };
     }
     if (!/^application\/json\b/i.test(contentType)) throw new ServiceError(415, 'Expected a JSON request.');
     const body = await readJSON(blob);
     if (path === '/v1/images/generations') {
-        checkImageRequest(body.model, body.n ?? 1);
+        const imageCount = body.n ?? 1;
+        checkImageRequest(body.model, imageCount);
         const allowed = ['model', 'n', 'prompt', 'size', 'quality', 'output_format', 'output_compression', 'moderation'];
         if (Object.keys(body).some(key => !allowed.includes(key))) {
             throw new ServiceError(400, 'The image request contains unsupported fields.');
         }
+        return { body: JSON.stringify(body), contentType, usageEvent: { kind: 'image_generation', model: body.model, imageCount } };
     } else {
         if (!visionModels.includes(body.model) || !Array.isArray(body.messages) || body.messages.length !== 2) {
             throw new ServiceError(400, 'This ad review request is unsupported.');
@@ -83,9 +97,9 @@ async function generationBody(request, path) {
                 max_completion_tokens: 4096,
             }),
             contentType,
+            usageEvent: { kind: 'ad_review', model: body.model, imageCount: 0 },
         };
     }
-    return { body: JSON.stringify(body), contentType };
 }
 
 export class MediaforgeAccount extends DurableObject {
@@ -119,6 +133,37 @@ export class MediaforgeAccount extends DurableObject {
         }
     }
 
+    async usage(secret, month) {
+        try {
+            await this.account.session(secret);
+            return json(await this.account.monthlyUsage(month));
+        } catch (error) {
+            return errorResponse(error);
+        }
+    }
+
+    async adminUsage(secret, month) {
+        try {
+            const session = await this.account.session(secret);
+            const email = String(session.member?.email ?? '').toLowerCase();
+            if (!usageAdminEmails.has(email)) {
+                throw new ServiceError(403, 'Admin access is required to view team usage.');
+            }
+            const ledger = this.env.ACCOUNTS.getByName(usageLedgerName);
+            return json(await ledger.readTeamUsage(month));
+        } catch (error) {
+            return errorResponse(error);
+        }
+    }
+
+    async recordTeamUsage(month, member, event) {
+        await this.account.recordTeamLedgerUsage(month, member, event);
+    }
+
+    async readTeamUsage(month) {
+        return this.account.teamLedgerReport(month);
+    }
+
     async openAI(request, secret) {
         try {
             return await this.#callProvider(request, secret);
@@ -137,7 +182,7 @@ export class MediaforgeAccount extends DurableObject {
         if (request.method !== 'POST' || !paidPaths.has(path)) return json({ error: { message: 'Route not found.' } }, 404);
         const { success } = await this.env.GENERATION_LIMITER.limit({ key: this.ctx.id.toString() });
         if (!success) throw new ServiceError(429, 'Too many Mediaforge requests. Try again shortly.');
-        const { body, contentType } = await generationBody(request, path);
+        const { body, contentType, usageEvent } = await generationBody(request, path);
         const key = await this.account.providerKey(session.member.name);
         const provider = await fetch('https://api.openai.com' + path, {
             method: 'POST',
@@ -148,6 +193,15 @@ export class MediaforgeAccount extends DurableObject {
         });
         if ((provider.status >= 300 && provider.status < 400) || provider.status === 401 || provider.status === 403) {
             throw new ServiceError(503, 'OpenAI team generation is temporarily unavailable.');
+        }
+        if (provider.ok && usageEvent) {
+            const month = Account.monthKey();
+            try {
+                await this.account.recordUsage(session.member, usageEvent);
+                await this.env.ACCOUNTS.getByName(usageLedgerName).recordTeamUsage(month, session.member, usageEvent);
+            } catch {
+                // Never fail an already-completed generation if usage logging hiccups.
+            }
         }
         const headers = { 'Content-Type': provider.headers.get('Content-Type') ?? 'application/json', 'Cache-Control': 'no-store' };
         return new Response(provider.body, { status: provider.status, headers });
@@ -199,14 +253,20 @@ export default {
 
             const isSession = request.method === 'GET' && pathname === '/account/session';
             const isLogout = request.method === 'POST' && pathname === '/account/logout';
+            const isUsage = request.method === 'GET' && pathname === '/account/usage';
+            const isAdminUsage = request.method === 'GET' && pathname === '/admin/usage';
             const isProvider = (request.method === 'GET' && pathname === '/v1/models')
                 || (request.method === 'POST' && paidPaths.has(pathname));
-            if (!isSession && !isLogout && !isProvider) return json({ error: { message: 'Route not found.' } }, 404);
+            if (!isSession && !isLogout && !isUsage && !isAdminUsage && !isProvider) {
+                return json({ error: { message: 'Route not found.' } }, 404);
+            }
 
             const { id, secret } = bearer(request);
             const account = env.ACCOUNTS.get(env.ACCOUNTS.idFromString(id));
             if (isSession) return await account.session(secret);
             if (isLogout) return await account.logout(secret);
+            if (isUsage) return await account.usage(secret, validMonthParam(request.url));
+            if (isAdminUsage) return await account.adminUsage(secret, validMonthParam(request.url));
             return await account.openAI(request, secret);
         } catch (error) {
             return errorResponse(error);

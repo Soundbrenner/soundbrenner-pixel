@@ -510,6 +510,9 @@ final class OpenAIImageService: Sendable {
 
     static let defaultImageModels: [ImageModelOption] = [
         ImageModelOption(id: ImageModelOption.preferredModel),
+        ImageModelOption(id: "gpt-image-2.6-flare"),
+        ImageModelOption(id: GeminiImageService.nanoBanana3Model),
+        ImageModelOption(id: "gpt-image-2.5-sunburst"),
         ImageModelOption(id: "gpt-image-2.5-flare"),
         ImageModelOption(id: GeminiImageService.nanoBananaProModel),
         ImageModelOption(id: "gpt-image-2"),
@@ -712,6 +715,7 @@ final class OpenAIImageService: Sendable {
 }
 
 final class GeminiImageService: Sendable {
+    static let nanoBanana3Model = "gemini-nano-banana-3"
     static let nanoBananaProModel = "gemini-3-pro-image"
     private static let requestTimeout: TimeInterval = 1_200
     private static let maximumReferenceImageCount = 14

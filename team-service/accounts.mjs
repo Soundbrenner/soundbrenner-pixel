@@ -222,16 +222,124 @@ export class Account {
                 await storage.put(key, { ...current, expiresAt: noSessionExpiry });
             });
         }
-        return this.sessionStatus(identity, noSessionExpiry);
+        const currentMonthUsage = await this.monthlyUsage();
+        return this.sessionStatus(identity, noSessionExpiry, currentMonthUsage);
     }
 
-    sessionStatus(member, expiresAt) {
+    sessionStatus(member, expiresAt, currentMonthUsage = null) {
         return {
             member,
             expiresAt,
             monthlyLimitCents: monthlyLimit,
             teamBillingAvailable: Boolean(this.env.OPENAI_ADMIN_KEY),
+            ...(currentMonthUsage ? { currentMonthUsage } : {}),
         };
+    }
+
+    static monthKey(date = new Date()) {
+        return date.toISOString().slice(0, 7);
+    }
+
+    async monthlyUsage(month = Account.monthKey()) {
+        const stored = await this.storage.get('usage:' + month);
+        return stored ?? {
+            month,
+            requests: 0,
+            imagesGenerated: 0,
+            adReviews: 0,
+            byModel: {},
+            lastUsedAt: null,
+        };
+    }
+
+    async recordUsage(member, event) {
+        const month = Account.monthKey();
+        const key = 'usage:' + month;
+        const now = new Date().toISOString();
+        const isReview = event.kind === 'ad_review';
+        const imageDelta = isReview ? 0 : Math.max(1, Number(event.imageCount ?? 1));
+        const reviewDelta = isReview ? 1 : 0;
+        const model = String(event.model || 'unknown');
+
+        let updated;
+        await this.storage.transaction(async storage => {
+            const current = (await storage.get(key)) ?? {
+                month,
+                memberId: member.id,
+                name: member.name,
+                email: member.email ?? null,
+                requests: 0,
+                imagesGenerated: 0,
+                adReviews: 0,
+                byModel: {},
+                lastUsedAt: null,
+            };
+            const byModel = { ...(current.byModel ?? {}) };
+            byModel[model] = (byModel[model] ?? 0) + (isReview ? 1 : imageDelta);
+            updated = {
+                ...current,
+                memberId: member.id,
+                name: member.name,
+                email: member.email ?? current.email ?? null,
+                requests: (current.requests ?? 0) + 1,
+                imagesGenerated: (current.imagesGenerated ?? 0) + imageDelta,
+                adReviews: (current.adReviews ?? 0) + reviewDelta,
+                byModel,
+                lastUsedAt: now,
+            };
+            await storage.put(key, updated);
+        });
+        return updated;
+    }
+
+    async recordTeamLedgerUsage(month, member, event) {
+        const key = 'ledger:' + month;
+        const now = new Date().toISOString();
+        const isReview = event.kind === 'ad_review';
+        const imageDelta = isReview ? 0 : Math.max(1, Number(event.imageCount ?? 1));
+        const reviewDelta = isReview ? 1 : 0;
+        const model = String(event.model || 'unknown');
+        const memberKey = member.email || member.id;
+
+        await this.storage.transaction(async storage => {
+            const ledger = (await storage.get(key)) ?? { month, members: {} };
+            const members = { ...(ledger.members ?? {}) };
+            const current = members[memberKey] ?? {
+                memberId: member.id,
+                name: member.name,
+                email: member.email ?? null,
+                requests: 0,
+                imagesGenerated: 0,
+                adReviews: 0,
+                byModel: {},
+                lastUsedAt: null,
+            };
+            const byModel = { ...(current.byModel ?? {}) };
+            byModel[model] = (byModel[model] ?? 0) + (isReview ? 1 : imageDelta);
+            members[memberKey] = {
+                ...current,
+                memberId: member.id,
+                name: member.name,
+                email: member.email ?? current.email ?? null,
+                requests: (current.requests ?? 0) + 1,
+                imagesGenerated: (current.imagesGenerated ?? 0) + imageDelta,
+                adReviews: (current.adReviews ?? 0) + reviewDelta,
+                byModel,
+                lastUsedAt: now,
+            };
+            await storage.put(key, { month, members });
+        });
+    }
+
+    async teamLedgerReport(month = Account.monthKey()) {
+        const ledger = (await this.storage.get('ledger:' + month)) ?? { month, members: {} };
+        const members = Object.values(ledger.members ?? {}).sort(
+            (a, b) => (b.imagesGenerated - a.imagesGenerated) || (b.requests - a.requests),
+        );
+        const totalRequests = members.reduce((sum, item) => sum + (item.requests ?? 0), 0);
+        const totalImagesGenerated = members.reduce((sum, item) => sum + (item.imagesGenerated ?? 0), 0);
+        const totalAdReviews = members.reduce((sum, item) => sum + (item.adReviews ?? 0), 0);
+        return { month, totalRequests, totalImagesGenerated, totalAdReviews, members };
     }
 
     async logout(secret) {

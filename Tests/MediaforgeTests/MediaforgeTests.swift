@@ -254,7 +254,7 @@ import Testing
     #expect(form.geminiImageSize == .fourK)
 }
 
-@Test func image25UpgradePreservesHistoricalDecodingAndGeminiChoices() throws {
+@Test func image26UpgradePreservesHistoricalDecodingAndGeminiChoices() throws {
     var legacy = GenerationForm()
     legacy.imageModel = "gpt-image-2"
     legacy.quality = .low
@@ -263,18 +263,47 @@ import Testing
     #expect(restored.imageModel == "gpt-image-2")
     #expect(restored.quality == .low)
     restored.upgradeLegacyImageDefaults()
-    #expect(restored.imageModel == "gpt-image-2.5-sunburst")
+    #expect(restored.imageModel == "gpt-image-2.6-sunburst")
     #expect(restored.quality == .max)
     var gemini = legacy
-    gemini.imageModel = GeminiImageService.nanoBananaProModel
+    gemini.imageModel = GeminiImageService.nanoBanana3Model
     gemini.upgradeLegacyImageDefaults()
-    #expect(gemini.imageModel == GeminiImageService.nanoBananaProModel)
+    #expect(gemini.imageModel == GeminiImageService.nanoBanana3Model)
     #expect(gemini.quality == .low)
+    #expect(gemini.imageModel.isGeminiImageModel)
+    #expect(ImageModelOption(id: GeminiImageService.nanoBanana3Model).title == "Nano Banana 3 (Gemini)")
 }
 
-@Test func image25QualityOptionsStayCompatibleWithOlderModels() {
+@Test func image26QualityOptionsStayCompatibleWithOlderModels() {
+    #expect(ImageQuality.supported(by: "gpt-image-2.6-sunburst").contains(.max))
+    #expect(ImageQuality.supported(by: "gpt-image-2.6-flare").contains(.xhigh))
     #expect(ImageQuality.supported(by: "gpt-image-2.5-sunburst").contains(.max))
     #expect(ImageQuality.supported(by: "gpt-image-2.5-flare").contains(.xhigh))
     #expect(!ImageQuality.supported(by: "gpt-image-2").contains(.max))
     #expect(ImageModelOption(id: "gpt-image-2.5-sunburst-2026-09-08").isSnapshot)
+}
+
+@Test func teamSessionDecodesOptionalMonthlyUsage() throws {
+    let session = try JSONDecoder().decode(TeamSession.self, from: Data("""
+        {
+          "token": "fixture",
+          "member": {"id": "fixture", "name": "Fixture", "email": "florian@soundbrenner.com"},
+          "expiresAt": 9007199254740991,
+          "monthlyLimitCents": 1000,
+          "currentMonthUsage": {"month": "2026-12", "requests": 5, "imagesGenerated": 9, "adReviews": 1}
+        }
+        """.utf8))
+    #expect(session.currentMonthUsage?.imagesGenerated == 9)
+    #expect(session.currentMonthUsage?.month == "2026-12")
+}
+
+@Test func generatorFooterBlurClearsAtScrollBottomAndActivatesWhenContentOverlaps() {
+    // Fits completely above the footer.
+    #expect(GeneratorFooterBlurMath.opacity(contentHeight: 300, visibleMaxY: 600, bottomInset: 120) == 0)
+    // Scrolled all the way to the bottom.
+    #expect(GeneratorFooterBlurMath.opacity(contentHeight: 1120, visibleMaxY: 1240, bottomInset: 120) == 0)
+    // Last card halfway into the footer transition zone (remaining = 32pt).
+    #expect(GeneratorFooterBlurMath.opacity(contentHeight: 1120, visibleMaxY: 1208, bottomInset: 120) == 0.5)
+    // Scrolled well above the bottom with cards behind the button.
+    #expect(GeneratorFooterBlurMath.opacity(contentHeight: 1120, visibleMaxY: 700, bottomInset: 120) == 1)
 }

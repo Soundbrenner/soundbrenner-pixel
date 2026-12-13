@@ -8,6 +8,13 @@ struct TeamMember: Codable, Equatable, Sendable {
     var email: String? = nil
 }
 
+struct TeamMonthlyUsage: Codable, Equatable, Sendable {
+    let month: String
+    let requests: Int
+    let imagesGenerated: Int
+    let adReviews: Int
+}
+
 struct TeamSession: Codable, Sendable {
     let token: String
     let member: TeamMember
@@ -15,6 +22,7 @@ struct TeamSession: Codable, Sendable {
     let monthlyLimitCents: Int
     var loginEmail: String? = nil
     var teamBillingAvailable: Bool? = nil
+    var currentMonthUsage: TeamMonthlyUsage? = nil
 
     var accountEmail: String? { member.email ?? loginEmail }
 
@@ -101,6 +109,7 @@ enum TeamAccessService {
         let expiresAt: Int64
         let monthlyLimitCents: Int
         let teamBillingAvailable: Bool?
+        let currentMonthUsage: TeamMonthlyUsage?
     }
 
     private struct ErrorEnvelope: Decodable {
@@ -133,7 +142,8 @@ enum TeamAccessService {
             expiresAt: status.expiresAt,
             monthlyLimitCents: status.monthlyLimitCents,
             loginEmail: session.loginEmail,
-            teamBillingAvailable: status.teamBillingAvailable ?? session.teamBillingAvailable
+            teamBillingAvailable: status.teamBillingAvailable ?? session.teamBillingAvailable,
+            currentMonthUsage: status.currentMonthUsage ?? session.currentMonthUsage
         )
     }
 

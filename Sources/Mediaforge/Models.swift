@@ -15,7 +15,9 @@ enum ImageQuality: String, CaseIterable, Codable, Identifiable {
     }
 
     static func supported(by model: String) -> [ImageQuality] {
-        model.hasPrefix("gpt-image-2.5-") ? allCases : [.auto, .low, .medium, .high]
+        (model.hasPrefix("gpt-image-2.6-") || model.hasPrefix("gpt-image-2.5-"))
+            ? allCases
+            : [.auto, .low, .medium, .high]
     }
 
     var pricingHint: String {
@@ -198,7 +200,7 @@ struct GenerationForm: Codable, Equatable {
     }
 
     mutating func upgradeLegacyImageDefaults() {
-        guard imageModel.hasPrefix("gpt-image-"), !imageModel.hasPrefix("gpt-image-2.5-") else { return }
+        guard imageModel.hasPrefix("gpt-image-"), !imageModel.hasPrefix("gpt-image-2.6-") else { return }
         imageModel = ImageModelOption.preferredModel
         quality = .max
     }
@@ -1377,7 +1379,7 @@ extension CameraProfile {
 }
 
 struct ImageModelOption: Identifiable, Hashable {
-    static let preferredModel = "gpt-image-2.5-sunburst"
+    static let preferredModel = "gpt-image-2.6-sunburst"
     let id: String
     let isSnapshot: Bool
 
@@ -1388,10 +1390,16 @@ struct ImageModelOption: Identifiable, Hashable {
 
     var guidance: String {
         let description: String
-        if id.hasPrefix("gpt-image-2.5-sunburst") {
-            description = "Best default for polished final images and precise edits. Choose Sunburst when preserving product details matters more than speed."
+        if id.hasPrefix("gpt-image-2.6-sunburst") {
+            description = "Best default for polished final images and precise product edits. Choose Sunburst 2.6 when preserving product details matters more than speed."
+        } else if id.hasPrefix("gpt-image-2.6-flare") {
+            description = "Fastest latest-generation OpenAI model for quick iterations and everyday drafts."
+        } else if id.hasPrefix("gpt-image-2.5-sunburst") {
+            description = "Previous-generation Sunburst model. Keep it for existing workflows, or choose GPT Image 2.6 Sunburst for new final images."
         } else if id.hasPrefix("gpt-image-2.5-flare") {
-            description = "Best for quick iterations and everyday images. Choose Flare when speed matters, or Sunburst when editing precision matters most."
+            description = "Previous-generation fast model. Keep it for existing workflows, or choose GPT Image 2.6 Flare for quick iterations."
+        } else if id == GeminiImageService.nanoBanana3Model {
+            description = "Google's latest Nano Banana 3 image model with separate aspect-ratio and resolution controls."
         } else if id.isGeminiImageModel {
             description = "Google's image model. Try it for a different visual result, with separate aspect-ratio and resolution controls."
         } else if id.hasPrefix("gpt-image-2") {
@@ -1407,7 +1415,10 @@ struct ImageModelOption: Identifiable, Hashable {
     }
 
     var title: String {
-        if id == "gemini-3-pro-image" {
+        if id == GeminiImageService.nanoBanana3Model {
+            return "Nano Banana 3 (Gemini)"
+        }
+        if id == GeminiImageService.nanoBananaProModel {
             return "Nano Banana Pro (Gemini 3 Pro Image)"
         }
         return id
@@ -1416,6 +1427,6 @@ struct ImageModelOption: Identifiable, Hashable {
 
 extension String {
     var isGeminiImageModel: Bool {
-        hasPrefix("gemini-") && contains("image")
+        hasPrefix("gemini-") && (contains("image") || contains("nano-banana"))
     }
 }
