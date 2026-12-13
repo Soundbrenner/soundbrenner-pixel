@@ -6,8 +6,9 @@ const imageModels = [
     'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2',
     'gpt-image-2-2026-04-21', 'gpt-image-1.5', 'gpt-image-1-mini',
 ];
+const geminiImageModels = ['gemini-nano-banana-3', 'gemini-3-pro-image'];
 const visionModels = ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.3-astra'];
-const paidPaths = new Set(['/v1/images/generations', '/v1/images/edits', '/v1/chat/completions']);
+const paidPaths = new Set(['/v1/images/generations', '/v1/images/edits', '/v1/chat/completions', '/v1/gemini/generate']);
 const usageAdminEmails = new Set(['florian@soundbrenner.com']);
 const usageLedgerName = '__usage_ledger__';
 
@@ -76,6 +77,24 @@ async function generationBody(request, path) {
     }
     if (!/^application\/json\b/i.test(contentType)) throw new ServiceError(415, 'Expected a JSON request.');
     const body = await readJSON(blob);
+    if (path === '/v1/gemini/generate') {
+        if (!geminiImageModels.includes(body.model)) {
+            throw new ServiceError(400, 'This Gemini image model is unavailable with team billing.');
+        }
+        if (!Array.isArray(body.contents) || body.contents.length === 0) {
+            throw new ServiceError(400, 'Gemini contents are missing.');
+        }
+        const upstream = { contents: body.contents };
+        if (body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)) {
+            upstream.generationConfig = body.generationConfig;
+        }
+        return {
+            body: JSON.stringify(upstream),
+            contentType: 'application/json',
+            geminiModel: body.model,
+            usageEvent: { kind: 'image_generation', model: body.model, imageCount: 1 },
+        };
+    }
     if (path === '/v1/images/generations') {
         const imageCount = body.n ?? 1;
         checkImageRequest(body.model, imageCount);
@@ -85,8 +104,8 @@ async function generationBody(request, path) {
         }
         return { body: JSON.stringify(body), contentType, usageEvent: { kind: 'image_generation', model: body.model, imageCount } };
     } else {
-        if (!visionModels.includes(body.model) || !Array.isArray(body.messages) || body.messages.length !== 2) {
-            throw new ServiceError(400, 'This ad review request is unsupported.');
+        if (!visionModels.includes(body.model) || !Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 2) {
+            throw new ServiceError(400, 'This quality check request is unsupported.');
         }
         return {
             body: JSON.stringify({
@@ -174,25 +193,41 @@ export class MediaforgeAccount extends DurableObject {
 
     async #callProvider(request, secret) {
         const session = await this.account.session(secret);
-        if (!this.env.OPENAI_ADMIN_KEY) throw new ServiceError(503, 'Mediaforge team billing is not configured.');
         const path = new URL(request.url).pathname;
         if (request.method === 'GET' && path === '/v1/models') {
-            return json({ data: imageModels.map(id => ({ id })) });
+            return json({ data: [...imageModels, ...geminiImageModels].map(id => ({ id })) });
         }
         if (request.method !== 'POST' || !paidPaths.has(path)) return json({ error: { message: 'Route not found.' } }, 404);
         const { success } = await this.env.GENERATION_LIMITER.limit({ key: this.ctx.id.toString() });
         if (!success) throw new ServiceError(429, 'Too many Mediaforge requests. Try again shortly.');
-        const { body, contentType, usageEvent } = await generationBody(request, path);
-        const key = await this.account.providerKey(session.member.name);
-        const provider = await fetch('https://api.openai.com' + path, {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + key, 'Content-Type': contentType },
-            body,
-            signal: AbortSignal.timeout(1_190_000),
-            redirect: 'manual',
-        });
-        if ((provider.status >= 300 && provider.status < 400) || provider.status === 401 || provider.status === 403) {
-            throw new ServiceError(503, 'OpenAI team generation is temporarily unavailable.');
+        const { body, contentType, usageEvent, geminiModel } = await generationBody(request, path);
+
+        let provider;
+        if (path === '/v1/gemini/generate') {
+            if (!this.env.GOOGLE_API_KEY) throw new ServiceError(503, 'Gemini team generation is not configured.');
+            provider = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`, {
+                method: 'POST',
+                headers: { 'x-goog-api-key': this.env.GOOGLE_API_KEY, 'Content-Type': 'application/json' },
+                body,
+                signal: AbortSignal.timeout(1_190_000),
+                redirect: 'manual',
+            });
+            if ((provider.status >= 300 && provider.status < 400) || provider.status === 401 || provider.status === 403) {
+                throw new ServiceError(503, 'Gemini team generation is temporarily unavailable.');
+            }
+        } else {
+            if (!this.env.OPENAI_ADMIN_KEY) throw new ServiceError(503, 'Mediaforge team billing is not configured.');
+            const key = await this.account.providerKey(session.member.name);
+            provider = await fetch('https://api.openai.com' + path, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + key, 'Content-Type': contentType },
+                body,
+                signal: AbortSignal.timeout(1_190_000),
+                redirect: 'manual',
+            });
+            if ((provider.status >= 300 && provider.status < 400) || provider.status === 401 || provider.status === 403) {
+                throw new ServiceError(503, 'OpenAI team generation is temporarily unavailable.');
+            }
         }
         if (provider.ok && usageEvent) {
             const month = Account.monthKey();

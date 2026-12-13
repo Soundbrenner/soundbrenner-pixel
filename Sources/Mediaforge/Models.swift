@@ -180,29 +180,137 @@ enum GeminiImageSize: String, CaseIterable, Codable, Identifiable {
     var title: String { rawValue }
 }
 
+enum SimpleImageEngine: String, CaseIterable, Identifiable {
+    case gpt26
+    case nanoBanana3
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .gpt26: "GPT 2.6"
+        case .nanoBanana3: "Nano Banana 3"
+        }
+    }
+
+    var modelID: String {
+        switch self {
+        case .gpt26: ImageModelOption.preferredModel
+        case .nanoBanana3: GeminiImageService.nanoBanana3Model
+        }
+    }
+
+    static func from(modelID: String) -> SimpleImageEngine {
+        modelID.isGeminiImageModel ? .nanoBanana3 : .gpt26
+    }
+}
+
+enum SimpleAspectRatio: String, CaseIterable, Identifiable {
+    case square
+    case landscape
+    case portrait
+    case vertical
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .square: "Square (1:1)"
+        case .landscape: "Landscape (16:9)"
+        case .portrait: "Portrait (3:4)"
+        case .vertical: "Vertical (9:16)"
+        }
+    }
+
+    var resolutionPreset: ResolutionPreset {
+        switch self {
+        case .square: .square1k
+        case .landscape: .landscape2k
+        case .portrait: .portrait1k
+        case .vertical: .portrait4k
+        }
+    }
+
+    var geminiAspectRatio: GeminiAspectRatio {
+        switch self {
+        case .square: .square
+        case .landscape: .landscapeSixteenByNine
+        case .portrait: .portraitThreeByFour
+        case .vertical: .portraitNineBySixteen
+        }
+    }
+
+    static func from(form: GenerationForm) -> SimpleAspectRatio {
+        if form.imageModel.isGeminiImageModel {
+            switch form.geminiAspectRatio {
+            case .square: return .square
+            case .portraitNineBySixteen: return .vertical
+            case .portraitTwoByThree, .portraitThreeByFour, .portraitFourByFive: return .portrait
+            default: return .landscape
+            }
+        }
+        switch form.resolution {
+        case .square1k, .square2k: return .square
+        case .portrait4k: return .vertical
+        case .portrait1k: return .portrait
+        default: return .landscape
+        }
+    }
+}
+
 struct GenerationForm: Codable, Equatable {
     var prompt = ""
     var cameraJSON = ""
     var shotMode: ShotMode = .withModel
     var audience: AudienceKind = .musicians
     var imageModel = ImageModelOption.preferredModel
-    var quality: ImageQuality = .max
+    var quality: ImageQuality = .high
     var resolution: ResolutionPreset = .landscape2k
     var geminiAspectRatio: GeminiAspectRatio = .landscapeSixteenByNine
     var geminiImageSize: GeminiImageSize = .twoK
     var imageCount = 1
     var outputFormat: OutputFormat = .png
     var outputCompression = 90
-    var moderation: ModerationLevel = .auto
+    var moderation: ModerationLevel = .low
 
     var sanitizedImageCount: Int {
         min(max(imageCount, 1), 8)
     }
 
+    var simpleEngine: SimpleImageEngine {
+        get { SimpleImageEngine.from(modelID: imageModel) }
+        set {
+            imageModel = newValue.modelID
+            outputFormat = .png
+            moderation = .low
+            if newValue == .gpt26 {
+                quality = .high
+            } else {
+                geminiImageSize = .twoK
+            }
+        }
+    }
+
+    var simpleAspectRatio: SimpleAspectRatio {
+        get { SimpleAspectRatio.from(form: self) }
+        set {
+            resolution = newValue.resolutionPreset
+            geminiAspectRatio = newValue.geminiAspectRatio
+            geminiImageSize = .twoK
+        }
+    }
+
     mutating func upgradeLegacyImageDefaults() {
+        if imageModel == GeminiImageService.nanoBananaProModel {
+            imageModel = GeminiImageService.nanoBanana3Model
+            geminiImageSize = .twoK
+            return
+        }
         guard imageModel.hasPrefix("gpt-image-"), !imageModel.hasPrefix("gpt-image-2.6-") else { return }
         imageModel = ImageModelOption.preferredModel
-        quality = .max
+        quality = .high
+        outputFormat = .png
+        moderation = .low
     }
 
     enum CodingKeys: String, CodingKey {

@@ -1,4 +1,9 @@
 {
+  "68": [
+    "Removed all local API key fields and technical output knobs from the sidebar: both GPT 2.6 and Nano Banana 3 now run directly through Soundbrenner Google Sign-In.",
+    "Simplified the sidebar to Prompt, Reference photos, Shot mode with Product/Model, and a 3-control Output card, tucking secondary presets under More creative options.",
+    "Added automatic background quality checks with GPT-6.3 Astra to catch AI giveaways and product inaccuracies and auto-retry once when needed."
+  ],
   "67": [
     "Added GPT Image 2.6 Sunburst, GPT Image 2.6 Flare, and Nano Banana 3 as available image models.",
     "Added per-Google-login monthly usage tracking for Soundbrenner team billing, shown right in your account menu.",

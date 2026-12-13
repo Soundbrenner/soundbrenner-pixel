@@ -264,7 +264,8 @@ import Testing
     #expect(restored.quality == .low)
     restored.upgradeLegacyImageDefaults()
     #expect(restored.imageModel == "gpt-image-2.6-sunburst")
-    #expect(restored.quality == .max)
+    #expect(restored.quality == .high)
+    #expect(restored.moderation == .low)
     var gemini = legacy
     gemini.imageModel = GeminiImageService.nanoBanana3Model
     gemini.upgradeLegacyImageDefaults()
@@ -272,6 +273,25 @@ import Testing
     #expect(gemini.quality == .low)
     #expect(gemini.imageModel.isGeminiImageModel)
     #expect(ImageModelOption(id: GeminiImageService.nanoBanana3Model).title == "Nano Banana 3 (Gemini)")
+}
+
+@Test func simpleEngineAndAspectRatioSyncAcrossOpenAIAndGemini() {
+    var form = GenerationForm()
+    form.simpleEngine = .nanoBanana3
+    form.simpleAspectRatio = .vertical
+    #expect(form.imageModel == GeminiImageService.nanoBanana3Model)
+    #expect(form.geminiAspectRatio == .portraitNineBySixteen)
+    #expect(form.geminiImageSize == .twoK)
+    #expect(form.resolution == .portrait4k)
+
+    form.simpleEngine = .gpt26
+    form.simpleAspectRatio = .square
+    #expect(form.imageModel == "gpt-image-2.6-sunburst")
+    #expect(form.quality == .high)
+    #expect(form.outputFormat == .png)
+    #expect(form.moderation == .low)
+    #expect(form.resolution == .square1k)
+    #expect(form.geminiAspectRatio == .square)
 }
 
 @Test func image26QualityOptionsStayCompatibleWithOlderModels() {

@@ -62,6 +62,27 @@ enum GenerationCredential: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
     }
+
+    func geminiGenerateRequest(model: String) throws -> (request: URLRequest, usesTeamProxy: Bool) {
+        switch self {
+        case .team(let session):
+            var request = URLRequest(url: TeamAccessService.baseURL.appending(path: "v1/gemini/generate"))
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(session)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            return (request, true)
+        case .gemini(let apiKey):
+            var request = URLRequest(
+                url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!
+            )
+            request.httpMethod = "POST"
+            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            return (request, false)
+        case .personalOpenAI:
+            throw AppError.missingGeminiAPIKey
+        }
+    }
 }
 
 struct TeamAccessError: LocalizedError {

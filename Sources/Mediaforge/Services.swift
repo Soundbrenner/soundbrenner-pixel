@@ -760,14 +760,10 @@ final class GeminiImageService: Sendable {
     }
 
     func generateImages(
-        apiKey: String,
+        credential: GenerationCredential,
         form: GenerationForm,
         referenceImageURLs: [URL]
     ) async throws -> [GeneratedImagePayload] {
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else {
-            throw AppError.missingGeminiAPIKey
-        }
         guard !form.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AppError.missingPrompt
         }
@@ -780,7 +776,7 @@ final class GeminiImageService: Sendable {
         for _ in 0..<form.sanitizedImageCount {
             payloads.append(
                 try await generateSingleImage(
-                    apiKey: trimmedKey,
+                    credential: credential,
                     form: form,
                     referenceImageURLs: referenceImageURLs
                 )
@@ -790,7 +786,7 @@ final class GeminiImageService: Sendable {
     }
 
     private func generateSingleImage(
-        apiKey: String,
+        credential: GenerationCredential,
         form: GenerationForm,
         referenceImageURLs: [URL]
     ) async throws -> GeneratedImagePayload {
@@ -807,7 +803,11 @@ final class GeminiImageService: Sendable {
             ])
         }
 
-        let body: [String: Any] = [
+        let model = form.imageModel.isGeminiImageModel
+            ? form.imageModel
+            : Self.nanoBanana3Model
+        var (request, usesTeamProxy) = try credential.geminiGenerateRequest(model: model)
+        var body: [String: Any] = [
             "contents": [
                 [
                     "role": "user",
@@ -819,21 +819,14 @@ final class GeminiImageService: Sendable {
                 imageSize: form.geminiImageSize
             )
         ]
-
-        let model = form.imageModel.isGeminiImageModel
-            ? form.imageModel
-            : Self.nanoBananaProModel
-        var request = URLRequest(
-            url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!
-        )
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if usesTeamProxy {
+            body["model"] = model
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.timeoutInterval = Self.requestTimeout
 
         Self.logger.debug(
-            "Starting Nano Banana Pro generation at \(form.geminiImageSize.rawValue, privacy: .public), \(form.geminiAspectRatio.rawValue, privacy: .public), refs \(referenceImageURLs.count)"
+            "Starting \(model, privacy: .public) generation at \(form.geminiImageSize.rawValue, privacy: .public), \(form.geminiAspectRatio.rawValue, privacy: .public), refs \(referenceImageURLs.count)"
         )
         let (data, response) = try await perform(request)
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -851,7 +844,7 @@ final class GeminiImageService: Sendable {
             throw AppError.invalidImageData
         }
 
-        Self.logger.debug("Nano Banana Pro generation succeeded")
+        Self.logger.debug("Gemini image generation succeeded")
         return GeneratedImagePayload(
             data: imageData,
             format: outputFormat(for: inlineData.mimeType)
@@ -943,6 +936,112 @@ private struct GeminiGenerateContentResponse: Decodable {
     struct InlineData: Decodable {
         let mimeType: String
         let data: String
+    }
+}
+
+struct ImageQualityReviewResult: Sendable {
+    let passed: Bool
+    let reason: String?
+}
+
+final class ImageQualityReviewer: Sendable {
+    private static let model = "gpt-6.3-astra"
+    private static let maxDimension: CGFloat = 768
+
+    func review(
+        credential: GenerationCredential,
+        generatedImageData: Data,
+        referenceImageURLs: [URL]
+    ) async -> ImageQualityReviewResult {
+        guard let generatedURI = resizedJPEGDataURI(from: generatedImageData) else {
+            return ImageQualityReviewResult(passed: true, reason: nil)
+        }
+
+        var contentParts: [[String: Any]] = [
+            [
+                "type": "text",
+                "text": """
+                You are a skeptical creative director and product photographer reviewing a newly generated image.
+                1) Does anything here give away that this image is AI-generated (unnatural waxy skin, distorted hands or ears, garbled text, CGI lighting, impossible geometry)?
+                2) If reference product photos are attached below, does the generated product accurately preserve its real shape, scale relative to the ear or body, connector, and logo?
+                Return JSON only: {"passed": boolean, "reason": string | null}. Set passed to false ONLY for clear AI giveaways or noticeable product inaccuracies, and keep reason under 18 words.
+                """
+            ],
+            [
+                "type": "image_url",
+                "image_url": ["url": generatedURI]
+            ]
+        ]
+
+        for refURL in referenceImageURLs.prefix(2) {
+            if let data = try? Data(contentsOf: refURL),
+               let refURI = resizedJPEGDataURI(from: data) {
+                contentParts.append([
+                    "type": "image_url",
+                    "image_url": ["url": refURI]
+                ])
+            }
+        }
+
+        let payload: [String: Any] = [
+            "model": Self.model,
+            "messages": [
+                ["role": "system", "content": "Return valid JSON only."],
+                ["role": "user", "content": contentParts]
+            ]
+        ]
+
+        do {
+            var request = try credential.openAIRequest("v1/chat/completions", method: "POST")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            request.timeoutInterval = 45
+            let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return ImageQualityReviewResult(passed: true, reason: nil)
+            }
+            struct Envelope: Decodable {
+                struct Choice: Decodable {
+                    struct Message: Decodable { let content: String? }
+                    let message: Message
+                }
+                let choices: [Choice]
+            }
+            struct Verdict: Decodable {
+                let passed: Bool
+                let reason: String?
+            }
+            let decoded = try JSONDecoder().decode(Envelope.self, from: data)
+            guard let text = decoded.choices.first?.message.content,
+                  let textData = text.data(using: .utf8),
+                  let verdict = try? JSONDecoder().decode(Verdict.self, from: textData) else {
+                return ImageQualityReviewResult(passed: true, reason: nil)
+            }
+            return ImageQualityReviewResult(
+                passed: verdict.passed,
+                reason: verdict.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        } catch {
+            return ImageQualityReviewResult(passed: true, reason: nil)
+        }
+    }
+
+    private func resizedJPEGDataURI(from data: Data) -> String? {
+        guard let image = NSImage(data: data) else { return nil }
+        let original = image.size
+        guard original.width > 0, original.height > 0 else { return nil }
+        let scale = min(1, Self.maxDimension / max(original.width, original.height))
+        let targetSize = NSSize(width: max(1, (original.width * scale).rounded()), height: max(1, (original.height * scale).rounded()))
+        let resized = NSImage(size: targetSize)
+        resized.lockFocus()
+        image.draw(in: NSRect(origin: .zero, size: targetSize), from: NSRect(origin: .zero, size: original), operation: .copy, fraction: 1)
+        resized.unlockFocus()
+        guard let tiff = resized.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.78]) else {
+            return nil
+        }
+        return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
     }
 }
 
@@ -4041,6 +4140,11 @@ final class AppModel: ObservableObject {
     @Published var usesPersonalOpenAIKey = false {
         didSet { preferences.usesPersonalOpenAIKey = usesPersonalOpenAIKey }
     }
+    @Published var autoVerifyQuality = true {
+        didSet { UserDefaults.standard.set(autoVerifyQuality, forKey: Self.autoVerifyQualityKey) }
+    }
+    private static let autoVerifyQualityKey = "mediaforge_auto_verify_quality"
+    private let qualityReviewer = ImageQualityReviewer()
     @Published private(set) var isChangingTeamSession = false
     @Published private(set) var teamAccessMessage: String?
 
@@ -4064,8 +4168,12 @@ final class AppModel: ObservableObject {
     init() {
         referenceImagesDirectoryURL = Self.referenceImagesDirectory()
         isRestoringPreferences = true
-        if let savedForm = preferences.loadForm() {
+        if var savedForm = preferences.loadForm() {
+            savedForm.upgradeLegacyImageDefaults()
             form = savedForm
+        }
+        if UserDefaults.standard.object(forKey: Self.autoVerifyQualityKey) != nil {
+            autoVerifyQuality = UserDefaults.standard.bool(forKey: Self.autoVerifyQualityKey)
         }
         selectedModelIDs = preferences.loadSelectedModelIDs()
         randomModelMode = preferences.loadRandomModelMode()
@@ -5612,14 +5720,10 @@ final class AppModel: ObservableObject {
     }
 
     private func generationCredential(for form: GenerationForm) throws -> GenerationCredential {
-        guard workspaceSession != nil else { throw Self.expiredTeamSession }
+        guard let session = workspaceSession else { throw Self.expiredTeamSession }
         guard canGenerateImages else { throw AppError.apiError("Mediaforge is checking work access. Try again shortly.") }
         if form.imageModel.isGeminiImageModel {
-            let trimmedKey = geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKey.isEmpty else {
-                throw AppError.missingGeminiAPIKey
-            }
-            return .gemini(trimmedKey)
+            return .team(session.token)
         }
         return try openAICredential()
     }
@@ -5627,7 +5731,7 @@ final class AppModel: ObservableObject {
     private func openAICredential() throws -> GenerationCredential {
         guard let session = workspaceSession else { throw Self.expiredTeamSession }
         guard canGenerateImages else { throw AppError.apiError("Mediaforge is checking work access. Try again shortly.") }
-        if session.supportsTeamBilling && !usesPersonalOpenAIKey { return .team(session.token) }
+        if session.supportsTeamBilling { return .team(session.token) }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
             throw AppError.missingAPIKey
@@ -5669,19 +5773,79 @@ final class AppModel: ObservableObject {
                     )
                 }
 
-                let payloads = if case .gemini(let key) = credential {
-                    try await geminiService.generateImages(
-                        apiKey: key,
+                let payloads: [GeneratedImagePayload]
+                if workingForm.imageModel.isGeminiImageModel {
+                    payloads = try await geminiService.generateImages(
+                        credential: credential,
                         form: workingForm,
                         referenceImageURLs: referenceImageURLs
                     )
                 } else {
-                    try await service.generateImages(
+                    payloads = try await service.generateImages(
                         credential: credential,
                         form: workingForm,
                         referenceImageURLs: referenceImageURLs
                     )
                 }
+
+                if autoVerifyQuality, case .team = credential, !payloads.isEmpty {
+                    statusMessage = "Checking for AI giveaways and product accuracy..."
+                    if let pendingID {
+                        updatePendingGeneration(
+                            id: pendingID,
+                            status: "Checking quality",
+                            detail: "\(requestPrefix)Running automatic AI-giveaway and product fidelity review."
+                        )
+                    }
+                    let checks = await withTaskGroup(of: (Int, ImageQualityReviewResult).self) { group in
+                        for (idx, payload) in payloads.enumerated() {
+                            group.addTask { [qualityReviewer] in
+                                let verdict = await qualityReviewer.review(
+                                    credential: credential,
+                                    generatedImageData: payload.data,
+                                    referenceImageURLs: referenceImageURLs
+                                )
+                                return (idx, verdict)
+                            }
+                        }
+                        var results: [(Int, ImageQualityReviewResult)] = []
+                        for await item in group { results.append(item) }
+                        return results.sorted { $0.0 < $1.0 }.map(\.1)
+                    }
+                    let allFailed = checks.allSatisfy { !$0.passed }
+                    if allFailed, let reason = checks.compactMap(\.reason).first, !reason.isEmpty {
+                        statusMessage = "Refining image to fix: \(reason)"
+                        if let pendingID {
+                            updatePendingGeneration(
+                                id: pendingID,
+                                status: "Refining",
+                                detail: "\(requestPrefix)Auto-retrying to fix: \(reason)"
+                            )
+                        }
+                        var refinedForm = workingForm
+                        refinedForm.prompt = "\(workingForm.prompt)\n\nCRITICAL FIXES FROM PREVIOUS TAKE: \(reason). Fix these issues completely while preserving authentic photography and exact reference product shape, scale, and details."
+                        let refinedPayloads: [GeneratedImagePayload]
+                        if refinedForm.imageModel.isGeminiImageModel {
+                            refinedPayloads = try await geminiService.generateImages(
+                                credential: credential,
+                                form: refinedForm,
+                                referenceImageURLs: referenceImageURLs
+                            )
+                        } else {
+                            refinedPayloads = try await service.generateImages(
+                                credential: credential,
+                                form: refinedForm,
+                                referenceImageURLs: referenceImageURLs
+                            )
+                        }
+                        return ImageGenerationResult(
+                            payloads: refinedPayloads,
+                            form: workingForm,
+                            usedQualityFallback: usedQualityFallback
+                        )
+                    }
+                }
+
                 return ImageGenerationResult(
                     payloads: payloads,
                     form: workingForm,

@@ -264,18 +264,24 @@ struct ContentView: View {
 struct MediaforgeAccountActions: View {
     @ObservedObject var appModel: AppModel
     let session: TeamSession
+    var onChooseLibraryFolder: (() -> Void)? = nil
+    var onRefreshLibrary: (() -> Void)? = nil
 
     var body: some View {
-        if session.supportsTeamBilling && !appModel.usesPersonalOpenAIKey {
-            let budget = Double(session.monthlyLimitCents) / 100
-            Text("\(budget, format: .currency(code: "USD")) monthly OpenAI limit")
-            if let usage = session.currentMonthUsage {
-                Text("\(usage.imagesGenerated) \(usage.imagesGenerated == 1 ? "image" : "images") generated this month")
-            }
-        } else {
-            Text("OpenAI uses your personal key")
+        if let usage = session.currentMonthUsage {
+            Text("\(usage.imagesGenerated) \(usage.imagesGenerated == 1 ? "image" : "images") generated this month")
         }
+        let budget = Double(session.monthlyLimitCents) / 100
+        Text("\(budget, format: .currency(code: "USD")) monthly team limit")
         if let message = appModel.teamAccessMessage { Text(message) }
+        Divider()
+        if let onRefreshLibrary {
+            Button("Refresh library", action: onRefreshLibrary)
+        }
+        if let onChooseLibraryFolder {
+            Button("Choose library folder…", action: onChooseLibraryFolder)
+        }
+        Divider()
         Button("Log out") { Task { await appModel.signOutOfTeam() } }
             .disabled(appModel.isChangingTeamSession || appModel.isGenerating)
     }
@@ -384,10 +390,7 @@ private struct GeneratorSidebar: View {
     @EnvironmentObject private var promptPresetStore: PromptPresetStore
 
     @State private var formDraft = GenerationForm()
-    @State private var apiKeyDraft = ""
-    @State private var geminiAPIKeyDraft = ""
-    @AppStorage("generator_connection_settings_expanded") private var showsConnections = false
-    @AppStorage("generator_output_settings_expanded") private var showsOutputSettings = true
+    @AppStorage("generator_more_creative_expanded") private var showsMoreCreativeOptions = false
     @State private var hasLoadedDraft = false
     @State private var draftPersistenceTask: Task<Void, Never>?
     @State private var previewedReferenceImage: GalleryPreviewItem?
@@ -405,8 +408,6 @@ private struct GeneratorSidebar: View {
                 return
             }
             formDraft = appModel.form
-            apiKeyDraft = appModel.apiKey
-            geminiAPIKeyDraft = appModel.geminiAPIKey
             shotModeSelections[appModel.form.shotMode] = currentShotModeSelection()
             hasLoadedDraft = true
         }
@@ -459,7 +460,7 @@ private struct GeneratorSidebar: View {
 
             TextEditor(text: $formDraft.prompt)
                 .font(.body)
-                .frame(height: 182)
+                .frame(height: 144)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12)
@@ -499,137 +500,109 @@ private struct GeneratorSidebar: View {
 
         shotModeSelector
 
-        if formDraft.shotMode.usesAudienceSelection {
-            audienceSelector
-        }
-
         if formDraft.shotMode != .plain {
-            layeredPresetSelectors
+            primaryCreativeControls
         }
 
-        DisclosureGroup("Output settings", isExpanded: $showsOutputSettings) {
-            VStack(alignment: .leading, spacing: 14) {
-                imageModelSelector
-                Picker("Quality", selection: $formDraft.quality) {
-                    ForEach(ImageQuality.supported(by: formDraft.imageModel)) { quality in
-                        Text(quality.title).tag(quality)
-                    }
-                }
-                .disabled(formDraft.imageModel.isGeminiImageModel)
+        simpleOutputControls
+    }
 
-                if formDraft.imageModel.isGeminiImageModel {
-                    Picker("Aspect ratio", selection: $formDraft.geminiAspectRatio) {
-                        ForEach(GeminiAspectRatio.allCases) { aspectRatio in
-                            Text(aspectRatio.title).tag(aspectRatio)
-                        }
-                    }
-
-                    Picker("Resolution", selection: $formDraft.geminiImageSize) {
-                        ForEach(GeminiImageSize.allCases) { imageSize in
-                            Text(imageSize.title).tag(imageSize)
-                        }
-                    }
-                    .help("Nano Banana Pro costs about $0.134 per 1K or 2K image and $0.24 per 4K image.")
-                } else {
-                    Picker("Resolution", selection: $formDraft.resolution) {
-                        ForEach(ResolutionPreset.allCases) { preset in
-                            Text("\(preset.title) • \(preset.subtitle)")
-                                .tag(preset)
-                        }
-                    }
-                }
-
-                Stepper(value: $formDraft.imageCount, in: 1...8) {
-                    HStack {
-                        Text("Images")
-                        Spacer()
-                        Text("\(formDraft.imageCount)")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Picker("Format", selection: $formDraft.outputFormat) {
-                    ForEach(OutputFormat.allCases) { format in
-                        Text(format.title).tag(format)
-                    }
-                }
-                .disabled(formDraft.imageModel.isGeminiImageModel)
-
-                if formDraft.outputFormat != .png {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Compression")
-                            Spacer()
-                            Text("\(formDraft.outputCompression)%")
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: Binding(
-                            get: { Double(formDraft.outputCompression) },
-                            set: { formDraft.outputCompression = Int($0.rounded()) }
-                        ), in: 0...100, step: 1)
-                    }
-                }
-
-                Picker("Moderation", selection: $formDraft.moderation) {
-                    ForEach(ModerationLevel.allCases) { level in
-                        Text(level.title).tag(level)
-                    }
-                }
-                .disabled(formDraft.imageModel.isGeminiImageModel)
+    private var activeSecondaryCreativeCount: Int {
+        var count = 0
+        if appModel.useRandomAdAngle || !appModel.selectedAdAngleIDs.isEmpty { count += 1 }
+        if !appModel.selectedPromotionalContextIDs.isEmpty { count += 1 }
+        for category in [PromptPresetCategory.setting, .composition, .look] {
+            if appModel.randomPresetCategories.contains(category)
+                || !(appModel.selectedPresetIDs[category] ?? []).isEmpty {
+                count += 1
             }
-            .padding(.top, 10)
         }
-        .workspaceSection()
+        return count
+    }
 
-        DisclosureGroup("Connections", isExpanded: $showsConnections) {
-            VStack(alignment: .leading, spacing: 15) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Shared JSON folder")
-                        .font(.headline)
+    private var primaryCreativeControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            productSelector
 
-                    Text(sharedProfileFolderStatus)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+            if formDraft.shotMode.allowsModelSelection {
+                modelLayerSelector
+            }
 
-                    Button("Choose Dropbox folder") {
-                        chooseSharedProfileFolder()
-                    }
-                }
-
+            DisclosureGroup(isExpanded: $showsMoreCreativeOptions) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Personal API keys")
-                        .font(.headline)
-
-                    Text("OpenAI")
-                        .font(.subheadline.weight(.semibold))
-                    if appModel.workspaceSession?.supportsTeamBilling == true {
-                        Toggle("Use personal OpenAI key", isOn: $appModel.usesPersonalOpenAIKey)
-                            .onChange(of: appModel.usesPersonalOpenAIKey) { _, _ in
-                                Task { await appModel.refreshAvailableImageModels() }
-                            }
+                    if formDraft.shotMode.usesAudienceSelection {
+                        audienceSelector
                     }
-                    SecureField("sk-...", text: $apiKeyDraft)
-                        .textFieldStyle(.roundedBorder)
-
-                    Button("Save OpenAI key securely") {
-                        appModel.apiKey = apiKeyDraft
-                        appModel.saveAPIKey()
+                    adAngleSelector
+                    promotionalContextSelector
+                    if formDraft.shotMode.usesAudienceSelection {
+                        presetSelector(for: .setting)
                     }
-
-                    Divider()
-
-                    Text("Gemini · Nano Banana Pro")
+                    presetSelector(for: .composition)
+                    presetSelector(for: .look)
+                }
+                .padding(.top, 10)
+            } label: {
+                HStack {
+                    Text("More creative options")
                         .font(.subheadline.weight(.semibold))
-                    SecureField("Gemini API key", text: $geminiAPIKeyDraft)
-                        .textFieldStyle(.roundedBorder)
-
-                    Button("Save Gemini key securely") {
-                        appModel.geminiAPIKey = geminiAPIKeyDraft
-                        appModel.saveGeminiAPIKey()
+                    if activeSecondaryCreativeCount > 0 {
+                        Text("\(activeSecondaryCreativeCount) active")
+                            .font(.caption)
+                            .foregroundStyle(Color.mediaforgeAccent)
+                    }
+                    Spacer()
+                    if hasCreativeLayerSelection {
+                        Button("Clear all") {
+                            appModel.clearCreativeLayers()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
                     }
                 }
             }
-            .padding(.top, 10)
+            .workspaceSection()
+        }
+    }
+
+    private var simpleOutputControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Engine")
+                    .font(.subheadline.weight(.semibold))
+                Picker("Engine", selection: $formDraft.simpleEngine) {
+                    ForEach(SimpleImageEngine.allCases) { engine in
+                        Text(engine.title).tag(engine)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            Picker("Aspect ratio", selection: $formDraft.simpleAspectRatio) {
+                ForEach(SimpleAspectRatio.allCases) { ratio in
+                    Text(ratio.title).tag(ratio)
+                }
+            }
+
+            Stepper(value: $formDraft.imageCount, in: 1...4) {
+                HStack {
+                    Text("Images")
+                    Spacer()
+                    Text("\(formDraft.imageCount)")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: $appModel.autoVerifyQuality) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Auto-check quality")
+                    Text("Checks for AI giveaways and product accuracy, and retries once if needed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
         }
         .workspaceSection()
     }
@@ -655,7 +628,12 @@ private struct GeneratorSidebar: View {
             generationFooter
             if let session = appModel.workspaceSession {
                 MacAccountRow(name: session.member.name, email: session.accountEmail, avatarURL: session.member.avatarURL) {
-                    MediaforgeAccountActions(appModel: appModel, session: session)
+                    MediaforgeAccountActions(
+                        appModel: appModel,
+                        session: session,
+                        onChooseLibraryFolder: chooseSharedProfileFolder,
+                        onRefreshLibrary: refreshJSONLibraries
+                    )
                 }
             }
         }
@@ -697,8 +675,6 @@ private struct GeneratorSidebar: View {
     }
 
     private func startGeneration() {
-        appModel.apiKey = apiKeyDraft
-        appModel.geminiAPIKey = geminiAPIKeyDraft
         appModel.generate(
             form: formDraft,
             using: galleryStore,
@@ -803,39 +779,6 @@ private struct GeneratorSidebar: View {
         }
 
         shotModeSelections[shotMode] = currentShotModeSelection()
-    }
-
-    private var imageModelSelector: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Image model")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Button("Refresh") {
-                    appModel.apiKey = apiKeyDraft
-                    Task {
-                        await appModel.refreshAvailableImageModels()
-                        formDraft.imageModel = appModel.form.imageModel
-                    }
-                }
-            }
-
-            Picker("Image model", selection: $formDraft.imageModel) {
-                ForEach(appModel.availableImageModels) { model in
-                    Text(model.title).tag(model.id)
-                }
-            }
-            .labelsHidden()
-            .help(ImageModelOption(id: formDraft.imageModel).guidance)
-            .onChange(of: formDraft.imageModel) { _, newModel in
-                if !ImageQuality.supported(by: newModel).contains(formDraft.quality) {
-                    formDraft.quality = .high
-                }
-                if newModel.isGeminiImageModel {
-                    formDraft.outputFormat = .png
-                }
-            }
-        }
     }
 
     private var shotModeSelector: some View {
