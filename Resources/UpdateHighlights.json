@@ -1,4 +1,7 @@
 {
+  "69": [
+    "Allow resizing the sidebar narrower (down to 270pt) and working comfortably in tighter window widths."
+  ],
   "68": [
     "Removed all local API key fields and technical output knobs from the sidebar: both GPT 2.6 and Nano Banana 3 now run directly through Soundbrenner Google Sign-In.",
     "Simplified the sidebar to Prompt, Reference photos, Shot mode with Product/Model, and a 3-control Output card, tucking secondary presets under More creative options.",

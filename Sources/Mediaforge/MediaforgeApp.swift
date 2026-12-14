@@ -118,7 +118,7 @@ struct MediaforgeApp: App {
                 .environmentObject(adAngleStore)
                 .environmentObject(promotionalContextStore)
                 .environmentObject(promptPresetStore)
-                .frame(minWidth: 980, minHeight: 640)
+                .frame(minWidth: 840, minHeight: 600)
         }
         .defaultSize(width: 1240, height: 800)
         .windowToolbarStyle(.unified)

@@ -90,9 +90,9 @@ private extension View {
 }
 
 private enum SidebarLayout {
-    static let minWidth: CGFloat = 380
-    static let idealWidth: CGFloat = 460
-    static let maxWidth: CGFloat = 560
+    static let minWidth: CGFloat = 270
+    static let idealWidth: CGFloat = 340
+    static let maxWidth: CGFloat = 480
 }
 
 private struct MultiSelectOption<ID: Hashable>: Identifiable {
