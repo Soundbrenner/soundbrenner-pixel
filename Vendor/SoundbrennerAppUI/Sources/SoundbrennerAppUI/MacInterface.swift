@@ -224,6 +224,7 @@ public struct MacAccountRow<Actions: View>: View {
     private let name: String?
     private let email: String?
     private let avatarURL: URL?
+    private let avatarImage: NSImage?
     private let footerBackdropTint: Color?
     private let footerUsesRegularGlass: Bool
     private let actions: Actions
@@ -233,6 +234,7 @@ public struct MacAccountRow<Actions: View>: View {
         name: String?,
         email: String? = nil,
         avatarURL: URL? = nil,
+        avatarImage: NSImage? = nil,
         footerBackdropTint: Color? = nil,
         footerUsesRegularGlass: Bool = true,
         @ViewBuilder actions: () -> Actions
@@ -240,20 +242,29 @@ public struct MacAccountRow<Actions: View>: View {
         self.name = name
         self.email = email
         self.avatarURL = avatarURL
+        self.avatarImage = avatarImage
         self.footerBackdropTint = footerBackdropTint
         self.footerUsesRegularGlass = footerUsesRegularGlass
         self.actions = actions()
     }
 
     public var body: some View {
+        let localImage: Image? = {
+            if let avatarImage { return Image(nsImage: avatarImage) }
+            if let avatarURL, avatarURL.isFileURL, let image = NSImage(contentsOf: avatarURL) {
+                return Image(nsImage: image)
+            }
+            return nil
+        }()
+        let remoteURL = localImage == nil && avatarURL?.scheme?.lowercased() == "https" ? avatarURL : nil
         MacSidebarFooterSurface(backdropTint: footerBackdropTint, usesRegularGlass: footerUsesRegularGlass) {
-            AsyncImage(url: avatarURL?.scheme?.lowercased() == "https" ? avatarURL : nil) { phase in
+            AsyncImage(url: remoteURL) { phase in
                 Menu {
                     MacAccountMenuDetails(name: name, email: email)
                     actions
                 } label: {
                     HStack(spacing: 6) {
-                        avatarImage(phase.image)
+                        avatarImage(localImage ?? phase.image)
                             .accessibilityHidden(true)
                         Text(displayName)
                             .font(.system(size: 13, weight: .semibold))

@@ -127,17 +127,33 @@ export class MediaforgeAccount extends DurableObject {
         this.account = new Account(ctx.storage, env, ctx.id.toString());
     }
 
-    async signIn(identity, identityToken) {
+    async signIn(identity, identityToken, origin = null) {
         try {
-            return json(await this.account.createSession(identity, identityToken));
+            return json(await this.account.createSession(identity, identityToken, origin));
         } catch (error) {
             return errorResponse(error);
         }
     }
 
-    async session(secret) {
+    async session(secret, origin = null) {
         try {
-            return json(await this.account.session(secret));
+            return json(await this.account.session(secret, origin));
+        } catch (error) {
+            return errorResponse(error);
+        }
+    }
+
+    async portrait(secret, version = null) {
+        try {
+            const bytes = await this.account.portrait(secret, version);
+            return new Response(bytes, {
+                headers: {
+                    'Content-Type': 'image/jpeg',
+                    'Cache-Control': 'private, max-age=86400',
+                    'X-Content-Type-Options': 'nosniff',
+                    'Referrer-Policy': 'no-referrer',
+                },
+            });
         } catch (error) {
             return errorResponse(error);
         }
@@ -257,7 +273,8 @@ async function googleSignInError(response) {
 export default {
     async fetch(request, env) {
         try {
-            const { pathname } = new URL(request.url);
+            const url = new URL(request.url);
+            const { pathname } = url;
             if (request.method === 'GET' && pathname === '/health') return json({ status: 'ok' });
             const isGoogleStart = pathname === '/account/google/start';
             const isGoogleFinish = pathname === '/account/google/finish';
@@ -280,25 +297,27 @@ export default {
                 const result = await response.json();
                 if (result.pending === true) return json({ pending: true });
                 if (!result.member?.id || !result.member?.email) throw new ServiceError(503, 'Could not verify your Soundbrenner account.');
-                return await env.ACCOUNTS.getByName(result.member.id).signIn(result.member, null);
+                return await env.ACCOUNTS.getByName(result.member.id).signIn(result.member, null, url.origin);
             }
             if (request.method === 'POST' && pathname === '/account/login') {
                 throw new ServiceError(410, 'Update Mediaforge to sign in with your Soundbrenner Google account.');
             }
 
             const isSession = request.method === 'GET' && pathname === '/account/session';
+            const isPortrait = request.method === 'GET' && pathname === '/account/portrait';
             const isLogout = request.method === 'POST' && pathname === '/account/logout';
             const isUsage = request.method === 'GET' && pathname === '/account/usage';
             const isAdminUsage = request.method === 'GET' && pathname === '/admin/usage';
             const isProvider = (request.method === 'GET' && pathname === '/v1/models')
                 || (request.method === 'POST' && paidPaths.has(pathname));
-            if (!isSession && !isLogout && !isUsage && !isAdminUsage && !isProvider) {
+            if (!isSession && !isPortrait && !isLogout && !isUsage && !isAdminUsage && !isProvider) {
                 return json({ error: { message: 'Route not found.' } }, 404);
             }
 
             const { id, secret } = bearer(request);
             const account = env.ACCOUNTS.get(env.ACCOUNTS.idFromString(id));
-            if (isSession) return await account.session(secret);
+            if (isSession) return await account.session(secret, url.origin);
+            if (isPortrait) return await account.portrait(secret, url.searchParams.get('v'));
             if (isLogout) return await account.logout(secret);
             if (isUsage) return await account.usage(secret, validMonthParam(request.url));
             if (isAdminUsage) return await account.adminUsage(secret, validMonthParam(request.url));

@@ -117,6 +117,21 @@ async function createOrRecover(env, transport, storage, route, name, slot, optio
     return admin(env, transport, route, { name, ...options });
 }
 
+function formatMember(member, origin) {
+    const version = typeof member?.portraitVersion === 'string' && /^[a-f0-9]{16,128}$/.test(member.portraitVersion)
+        ? member.portraitVersion
+        : null;
+    const avatarURL = version && origin
+        ? `${origin}/account/portrait?v=${version}`
+        : (typeof member?.avatarURL === 'string' && member.avatarURL.startsWith('https://') ? member.avatarURL : null);
+    return {
+        id: member.id,
+        name: member.name,
+        email: member.email ?? null,
+        avatarURL,
+    };
+}
+
 export class Account {
     constructor(storage, env, id, transport = fetch) {
         this.storage = storage;
@@ -179,7 +194,7 @@ export class Account {
         return state;
     }
 
-    async createSession(identity, identityToken) {
+    async createSession(identity, identityToken, origin = null) {
         const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
         const tokenHash = await hash(secret);
         const expiresAt = noSessionExpiry;
@@ -189,10 +204,10 @@ export class Account {
             identityToken: identityToken === null ? null : await seal(this.env, this.id + ':session:' + tokenHash, identityToken),
             expiresAt,
         });
-        return { token: `mf.${this.id}.${secret}`, ...this.sessionStatus(identity, expiresAt) };
+        return { token: `mf.${this.id}.${secret}`, ...this.sessionStatus(formatMember(identity, origin), expiresAt) };
     }
 
-    async session(secret) {
+    async session(secret, origin = null) {
         const tokenHash = await hash(secret);
         const key = 'session:' + tokenHash;
         const session = await this.storage.get(key);
@@ -215,6 +230,14 @@ export class Account {
             identity = await verifyIdentity(this.env, upstreamToken);
         }
         if (identity.id !== session.identity.id) throw new ServiceError(401, 'Soundbrenner account verification failed.');
+        if (!identity.portraitVersion && this.env.ACCOUNT_PROFILES?.profile) {
+            const profile = await this.env.ACCOUNT_PROFILES.profile(identity.id).catch(() => null);
+            if (profile) {
+                if (profile.name) identity = { ...identity, name: profile.name };
+                if (profile.portraitVersion) identity = { ...identity, portraitVersion: profile.portraitVersion };
+                else if (profile.fallbackAvatarURL && !identity.avatarURL) identity = { ...identity, avatarURL: profile.fallbackAvatarURL };
+            }
+        }
         if (session.expiresAt !== noSessionExpiry) {
             await this.storage.transaction(async storage => {
                 const current = await storage.get(key);
@@ -223,7 +246,24 @@ export class Account {
             });
         }
         const currentMonthUsage = await this.monthlyUsage();
-        return this.sessionStatus(identity, noSessionExpiry, currentMonthUsage);
+        return this.sessionStatus(formatMember(identity, origin), noSessionExpiry, currentMonthUsage);
+    }
+
+    async portrait(secret, version = null) {
+        const tokenHash = await hash(secret);
+        const key = 'session:' + tokenHash;
+        const session = await this.storage.get(key);
+        if (!session || session.expiresAt <= Date.now()) {
+            if (session) await this.storage.delete(key);
+            throw new ServiceError(401, 'Sign in to Mediaforge to continue.', 'invalid_session');
+        }
+        const cutoffs = await this.env.BACKSTAGE_ACCESS.offboardingCutoffs([session.identity.id]);
+        if (cutoffs[session.identity.id] !== undefined && (session.issuedAt ?? 0) <= cutoffs[session.identity.id]) {
+            throw new ServiceError(401, 'Your Soundbrenner employee access was revoked.', 'employee_inactive');
+        }
+        const bytes = await this.env.ACCOUNT_PROFILES?.portrait?.(session.identity.id, version).catch(() => null);
+        if (!bytes) throw new ServiceError(404, 'Portrait not found.');
+        return bytes;
     }
 
     sessionStatus(member, expiresAt, currentMonthUsage = null) {

@@ -1,3 +1,4 @@
+import CryptoKit
 import SoundbrennerAppUI
 import Foundation
 
@@ -171,6 +172,34 @@ enum TeamAccessService {
     static func signOut(_ token: String) async throws {
         struct Confirmation: Decodable { let signedOut: Bool }
         let _: Confirmation = try await send("account/logout", method: "POST", token: token)
+    }
+
+    static func isAuthenticatedPortrait(_ url: URL) -> Bool {
+        url.scheme == baseURL.scheme && url.host == baseURL.host && url.port == baseURL.port && url.path == "/account/portrait"
+    }
+
+    static func cachedPortraitFile(for url: URL) -> URL? {
+        guard isAuthenticatedPortrait(url),
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return caches.appendingPathComponent("Mediaforge/Avatars/\(digest).jpg", isDirectory: false)
+    }
+
+    static func loadPortrait(url: URL, token: String) async -> URL? {
+        guard let fileURL = cachedPortraitFile(for: url) else { return url }
+        if FileManager.default.fileExists(atPath: fileURL.path) { return fileURL }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              !data.isEmpty else { return nil }
+        let dir = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
+        return fileURL
     }
 
     private static func send<T: Decodable>(

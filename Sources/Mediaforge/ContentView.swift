@@ -261,6 +261,56 @@ struct ContentView: View {
     }
 }
 
+struct MediaforgeAccountRow: View {
+    @ObservedObject var appModel: AppModel
+    let session: TeamSession
+    var onChooseLibraryFolder: (() -> Void)? = nil
+    var onRefreshLibrary: (() -> Void)? = nil
+    @State private var loadedAvatarURL: URL?
+
+    private var displayedAvatarURL: URL? {
+        if let loadedAvatarURL { return loadedAvatarURL }
+        guard let url = session.member.avatarURL else { return nil }
+        if TeamAccessService.isAuthenticatedPortrait(url) {
+            if let fileURL = TeamAccessService.cachedPortraitFile(for: url),
+               FileManager.default.fileExists(atPath: fileURL.path) {
+                return fileURL
+            }
+            return nil
+        }
+        return url
+    }
+
+    var body: some View {
+        MacAccountRow(name: session.member.name, email: session.accountEmail, avatarURL: displayedAvatarURL) {
+            MediaforgeAccountActions(
+                appModel: appModel,
+                session: session,
+                onChooseLibraryFolder: onChooseLibraryFolder,
+                onRefreshLibrary: onRefreshLibrary
+            )
+        }
+        .task(id: session.member.avatarURL) {
+            guard let url = session.member.avatarURL else {
+                loadedAvatarURL = nil
+                return
+            }
+            guard TeamAccessService.isAuthenticatedPortrait(url) else {
+                loadedAvatarURL = url
+                return
+            }
+            if let fileURL = TeamAccessService.cachedPortraitFile(for: url),
+               FileManager.default.fileExists(atPath: fileURL.path) {
+                loadedAvatarURL = fileURL
+                return
+            }
+            if let loaded = await TeamAccessService.loadPortrait(url: url, token: session.token), !Task.isCancelled {
+                loadedAvatarURL = loaded
+            }
+        }
+    }
+}
+
 struct MediaforgeAccountActions: View {
     @ObservedObject var appModel: AppModel
     let session: TeamSession
@@ -627,14 +677,12 @@ private struct GeneratorSidebar: View {
         VStack(spacing: 0) {
             generationFooter
             if let session = appModel.workspaceSession {
-                MacAccountRow(name: session.member.name, email: session.accountEmail, avatarURL: session.member.avatarURL) {
-                    MediaforgeAccountActions(
-                        appModel: appModel,
-                        session: session,
-                        onChooseLibraryFolder: chooseSharedProfileFolder,
-                        onRefreshLibrary: refreshJSONLibraries
-                    )
-                }
+                MediaforgeAccountRow(
+                    appModel: appModel,
+                    session: session,
+                    onChooseLibraryFolder: chooseSharedProfileFolder,
+                    onRefreshLibrary: refreshJSONLibraries
+                )
             }
         }
     }
