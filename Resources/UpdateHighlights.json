@@ -1,4 +1,7 @@
 {
+  "70": [
+    "Use cached Backstage employee portraits for your sidebar profile photo so it stays consistent across all Soundbrenner Mac apps."
+  ],
   "69": [
     "Allow resizing the sidebar narrower (down to 270pt) and working comfortably in tighter window widths."
   ],
